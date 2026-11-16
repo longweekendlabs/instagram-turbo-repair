@@ -32,10 +32,11 @@ def main():
     # destination handler. Their native anchor path bypassed automatic folder routing.
     start = source.index('function Ie(e){')
     end = source.index('const Le=', start)
-    source = source[:start] + '''async function Ie(item){if(!item.id && !item.pk)item={...item,id:"profile"};try{await __lwlBrowserDownloads.download([item],{username:item.username},()=>{});}catch(error){await s.createAndAdd(error.message,"warn");}}''' + source[end:]
+    post_download = (ROOT / 'patches/post-download.js').read_text()
+    source = source[:start] + post_download + '''async function Ie(item){if(!item.id && !item.pk)item={...item,id:"profile"};await savePostItems([item],{username:item.username});}''' + source[end:]
     start = source.index('function Oe(', source.index('async function Ie(item)'))
     end = source.index('function Me(e)', start)
-    source = source[:start] + '''async function Oe(items,account){if(!items.length)return;try{await __lwlBrowserDownloads.download(items,{username:account?.username || items[0].username},()=>{});}catch(error){await s.createAndAdd(error.message,"warn");}}''' + source[end:]
+    source = source[:start] + '''async function Oe(items,account){if(items.length)await savePostItems(items,{username:account?.username || items[0].username});}''' + source[end:]
     start = source.index('static getBestMediaUrl(')
     end = source.index('static getBestMediaDataItem(', start)
     source = source[:start] + (ROOT / 'patches/post-media-methods.js').read_text() + source[end:]
@@ -53,6 +54,17 @@ def main():
     source = replace_once(source,
                           'catch(e){return Qe().then((()=>{Te(new Error("Could not find post"))})),void s.createAndAdd("Could not find post.","warn")}',
                           'catch(e){return void s.createAndAdd(e?.carouselSourceError?e.message:"Could not find post.","warn")}')
+    # Close the lookup indicator before an early return from any post lookup.
+    lookup = re.compile(r'(?P<progress>[tri])\.updateProgress\(\{isFirst:!0,isLast:!1,completed:0,total:0,type:"fetch"\}\).*?yield (?P=progress)\.updateProgress\(\{isFirst:!1,isLast:!0,completed:0,total:0,type:"fetch"\}\)')
+
+    def close_failed_lookup(match):
+        progress = match['progress']
+        finish = f'{progress}.updateProgress({{isFirst:!1,isLast:!0,completed:0,total:0,type:"fetch"}})'
+        return match[0].replace('return ', f'return yield {finish},')
+
+    source, lookup_count = lookup.subn(close_failed_lookup, source)
+    if lookup_count != 5:
+        raise RuntimeError('Expected five post lookup indicators')
     # Replace only the legacy story controller. The independent controller below follows SPA
     # navigation itself, without the tray map, private require() modules, or header selectors.
     story_start = source.index('let gt=class extends p{')

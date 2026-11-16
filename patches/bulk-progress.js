@@ -18,7 +18,7 @@ globalThis.__lwlBulkProgress=class{
       this.completed=state.completed;this.total=state.total;
       this.saved=state.saved??state.completed;this.skipped=state.skipped || 0;
       const percent=state.total?Math.floor(state.completed/state.total*100):0;
-      this.label.textContent=`${this.username} · ${state.completed}/${state.total} files (${percent}%) · ${this.saved} saved${this.skipped?' · '+this.skipped+' already on disk':''}`;
+      this.label.textContent=`Downloading for ${this.username} · ${state.completed}/${state.total} files (${percent}%) · ${this.saved} saved${this.skipped?' · '+this.skipped+' already on disk':''}`;
       this.bar.classList.remove('indeterminate');this.bar.setAttribute('role','progressbar');this.bar.setAttribute('aria-label','Files saved');
       this.bar.setAttribute('aria-valuemin','0');this.bar.setAttribute('aria-valuemax','100');this.bar.setAttribute('aria-valuenow',String(percent));
       this.fill.style.width=percent+'%';

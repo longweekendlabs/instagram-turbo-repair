@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [4.17.3.2] - 2026-11-16
+
+### Fixed
+
+- Show download progress and final saved counts for individual posts and carousels.
+- Label the profile batch download phase and close failed post lookup indicators.
+
 ## [4.17.3.1] - 2026-11-16
 
 ### Fixed
