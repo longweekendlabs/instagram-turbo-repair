@@ -1,5 +1,45 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 
+test('Stop and timeout abandon a stalled post lookup and close its message channel',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../extension/js/extension.js'),'utf8');
+  const start=source.indexOf('function createPostLookup()'),end=source.indexOf('async function savePostItems(',start);
+  let timer, closed=0, transfers=0;
+  const context=vm.createContext({
+    AbortController,DOMException,
+    setTimeout(callback,delay){assert.equal(delay,30000);timer=callback;return 1;},
+    clearTimeout(){timer=undefined;},
+    MessageChannel:class {port1={close(){closed++;}};port2={};},
+    window:{postMessage(){}},
+    __lwlBulkProgress:class {
+      constructor(name,stop,phase){this.stop=stop;assert.equal(phase,'lookup');}
+      finish(state,detail){this.result=[state,detail];}
+    }
+  });
+  vm.runInContext(source.slice(start,end),context);
+  for (const expected of ['AbortError','TimeoutError']) {
+    const progress=context.createPostLookup();
+    let completeLate;
+    const pending=context.lookupPost(progress,signal=>{
+      const bridge=context.requestPostFromPage('example',signal);
+      const late=new Promise(resolve=>{completeLate=resolve;});
+      return Promise.race([bridge,late]);
+    }).then(()=>{transfers++;});
+    if(expected==='AbortError')progress.stop();
+    else timer();
+    await assert.rejects(pending,error=>{
+      assert.equal(error.name,expected);
+      context.finishPostLookup(progress,error);
+      return true;
+    });
+    completeLate({items:[]});
+    assert.equal(timer,undefined);
+    assert.equal(progress.result[0],'stopped');
+    if(expected==='TimeoutError')assert.match(progress.result[1],/did not respond/);
+  }
+  assert.equal(closed,2);
+  assert.equal(transfers,0);
+});
+
 test('deployed parser retains all slides when a photo has an empty video list',()=>{
   const source=fs.readFileSync(path.join(__dirname,'../extension/js/extension.js'),'utf8');
   const start=source.indexOf('static getBestMediaUrl('),end=source.indexOf('static getIgId(',start);

@@ -1,3 +1,67 @@
+function createPostLookup() {
+  const controller = new AbortController();
+  const progress = new __lwlBulkProgress(undefined, () => controller.abort(), 'lookup');
+  progress.lookupController = controller;
+  return progress;
+}
+
+async function lookupPost(progress, load) {
+  const controller = progress.lookupController;
+  const {signal} = controller;
+  signal.throwIfAborted();
+  let cancel;
+  const aborted = new Promise((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, {once: true});
+  });
+  const timeout = setTimeout(() => {
+    controller.abort(new DOMException('Instagram did not respond. Try downloading the post again.', 'TimeoutError'));
+  }, 30000);
+  try {
+    const result = await Promise.race([aborted, load(signal)]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+function finishPostLookup(progress, error) {
+  const reason = progress.lookupController.signal.reason || error;
+  const detail = reason?.name === 'AbortError' ? undefined
+    : reason?.name === 'TimeoutError' || reason?.carouselSourceError ? reason.message
+    : 'Could not find post.';
+  progress.finish('stopped', detail);
+}
+
+function requestPostFromPage(shortcode, signal) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const channel = new MessageChannel();
+    function cleanup() {
+      channel.port1.close();
+      signal?.removeEventListener('abort', cancel);
+    }
+    function cancel() {
+      cleanup();
+      reject(signal.reason);
+    }
+    signal?.addEventListener('abort', cancel, {once: true});
+    channel.port1.onmessage = event => {
+      cleanup();
+      resolve(event.data);
+    };
+    try {
+      window.postMessage({procedure: 'loadPostFromShortcode', shortcode}, 'https://www.instagram.com', [channel.port2]);
+    } catch (error) {
+      cleanup();
+      channel.port2.close();
+      reject(error);
+    }
+  });
+}
+
 async function savePostItems(items, account, progress) {
   const controller = new AbortController();
   const stop = () => controller.abort();

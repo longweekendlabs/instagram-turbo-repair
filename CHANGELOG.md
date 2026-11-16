@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [4.17.3.4] - 2026-11-16
+
+### Fixed
+
+- Show Stop while finding post media and cancel the lookup before it can start a download.
+- End a stalled media lookup after 30 seconds so it can be retried without refreshing.
+
 ## [4.17.3.3] - 2026-11-16
 
 ### Changed

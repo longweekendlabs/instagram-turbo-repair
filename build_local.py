@@ -68,6 +68,11 @@ def main():
             lambda warning: f'return {progress}.finish("stopped",{warning[1]})',
             match['body']
         )
+        body = re.sub(r'Xe\.getDownloadInfo\((\w+)(?:,(\w+))?\)',
+                      lambda call: f'lookupPost({progress},signal=>Xe.getDownloadInfo({call[1]},{call[2] or "-1"},signal))',
+                      body)
+        body = body.replace(f'catch(e){{return {progress}.finish("stopped",e?.carouselSourceError?e.message:"Could not find post.")}}',
+                            f'catch(e){{return finishPostLookup({progress},e)}}')
         handoff = re.sub(
             r'yield Ie\((\w+\[0\])\)',
             lambda call: f'yield Ie({call[1]},{progress})',
@@ -78,11 +83,30 @@ def main():
             lambda call: f'yield Oe({call[1]},void 0,{progress})',
             handoff
         )
-        return f'{progress}=new __lwlBulkProgress(undefined,undefined,"lookup");{body}{handoff}'
+        return f'{progress}=createPostLookup();{body}{handoff}'
 
     source, lookup_count = lookup.subn(share_post_banner, source)
     if lookup_count != 5:
         raise RuntimeError('Expected five post lookup indicators')
+    for old, new in [
+        ('static getDownloadInfo(e,n=-1)', 'static getDownloadInfo(e,n=-1,signal)'),
+        ('Je.fetchMediaItem(e,a.appId,a.wwwClaim)', 'Je.fetchMediaItem(e,a.appId,a.wwwClaim,signal)'),
+        ('Ve.loadPostFromId(e);if(!t)', 'Ve.loadPostFromId(e,signal);if(!t)'),
+        ('static fetchMediaItem(e,n,r)', 'static fetchMediaItem(e,n,r,signal)'),
+        ('const o={headers:{"x-ig-app-id":n,"x-ig-www-claim":r}}',
+         'const o={signal,headers:{"x-ig-app-id":n,"x-ig-www-claim":r}}'),
+        ('catch(e){De((n=>{n.setExtra("mediaResponse",t),Te(e)}))}',
+         'catch(e){signal?.throwIfAborted();De((n=>{n.setExtra("mediaResponse",t),Te(e)}))}'),
+    ]:
+        source = replace_once(source, old, new)
+    start = source.index('static loadPostFromId(')
+    end = source.index('static loadPostFromShortcodeFallback(', start)
+    source = source[:start] + '''static loadPostFromId(id,signal){return this.loadPostFromShortcode(Xe.getShortcodeFromId(id),signal)}
+static loadPostFromShortcode(shortcode,signal){
+  return sessionStorage.getItem("__ig_has_require")?requestPostFromPage(shortcode,signal):Ge.loadPostFromShortcodeFallback(shortcode,signal)
+}''' + source[end:]
+    source = replace_once(source, 'static loadPostFromShortcodeFallback(e)', 'static loadPostFromShortcodeFallback(e,signal)')
+    source = replace_once(source, '&variables={"shortcode":"${e}"}`)', '&variables={"shortcode":"${e}"}`,{signal})')
     # Replace only the legacy story controller. The independent controller below follows SPA
     # navigation itself, without the tray map, private require() modules, or header selectors.
     story_start = source.index('let gt=class extends p{')
