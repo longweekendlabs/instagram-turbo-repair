@@ -38,7 +38,7 @@ function setup(responses = [], options = {}) {
     window: {showDirectoryPicker: async () => {calls.push('picker'); return directory;}},
     We: class {async getDownloadDirectoryHandle() {return undefined;} async setDownloadDirectoryHandle() {}},
     Ne: class {async updateProgress(item) {progress.push(item);}},
-    __lwlBulkProgress:class{constructor(name,stop){context.stop=stop;}update(state){progress.push({...state,isLast:state.phase==='download' && state.completed===state.total});if(options.stopDuringScan && state.phase==='scan')context.stop();}finish(state){progress.push({...progress.at(-1),state,isLast:true});}},
+    __lwlBulkProgress:class{constructor(name,stop){context.stop=stop;}update(state){progress.push({...state,isLast:state.phase==='download' && state.completed===state.total});if(options.stopDuringScan && state.phase==='scan')context.stop();}finish(state,error){if(error)alerts.push(error);progress.push({...progress.at(-1),state,isLast:true});}},
     s: {createAndAdd: async (message, type) => {if (type === 'warn') alerts.push(message);}},
     __lwlBrowserDownloads: {download: async (items, account, onProgress,downloadOptions) => {
       writes.push({items, account,downloadOptions});

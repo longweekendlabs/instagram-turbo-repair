@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [4.17.3.3] - 2026-11-16
+
+### Changed
+
+- Keep lookup, downloading and completion in the same fixed-size banner for posts, carousels and profile batches.
+- Remove the profile image and fade successful confirmations out after about a second. Keep errors visible for review.
+
 ## [4.17.3.2] - 2026-11-16
 
 ### Fixed

@@ -1,27 +1,19 @@
-async function savePostItems(items, account) {
-  if (!items.length) return;
-  const progress = new Ne;
-  const total = items.length;
-  let completed = 0;
-  let saved = 0;
-  let skipped = 0;
-  const update = (isFirst, isLast) => progress.updateProgress({
-    type: 'download', isFirst, isLast, completed, total, account
-  });
-  let failure;
-  try {
-    await update(true, false);
-    await __lwlBrowserDownloads.download(items, account, async (done, _, stats) => {
-      completed = done;
-      saved = stats.saved;
-      skipped = stats.skipped;
-      await update(false, false);
-    });
-  } catch (error) {
-    failure = error;
-  } finally {
-    await update(false, true);
+async function savePostItems(items, account, progress) {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  progress ??= new __lwlBulkProgress(account.username, stop, 'lookup');
+  progress.stop = stop;
+  if (!items.length) {
+    progress.finish('stopped', 'Instagram returned no downloadable files for this post.');
+    return;
   }
-  const summary = `${saved} of ${total} ${total === 1 ? 'file' : 'files'} saved${skipped ? ' · ' + skipped + ' already on disk' : ''}`;
-  await s.createAndAdd(failure ? `${summary}. ${failure.message}` : `${summary}.`, failure ? 'warn' : 'default');
+  progress.update({phase: 'download', completed: 0, total: items.length});
+  try {
+    await __lwlBrowserDownloads.download(items, account, (completed, total, stats) => {
+      progress.update({phase: 'download', completed, total, ...stats});
+    }, {signal: controller.signal});
+    progress.finish('complete');
+  } catch (error) {
+    progress.finish('stopped', error.name === 'AbortError' ? undefined : error.message);
+  }
 }

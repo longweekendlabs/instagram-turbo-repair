@@ -29,8 +29,7 @@ static async downloadContent() {
       }
     } while (cursor !== undefined);
     if (!items.length) {
-      progress.finish('stopped');
-      await s.createAndAdd('Instagram returned no downloadable posts for this profile.', 'warn');
+      progress.finish('stopped', 'Instagram returned no downloadable posts for this profile.');
       return;
     }
     progress.update({phase:'download',completed:0,total:items.length});
@@ -38,16 +37,13 @@ static async downloadContent() {
     await __lwlBrowserDownloads.download(items, account, (completed,total,stats)=>{summary=stats || {saved:completed,skipped:0};progress.update({phase:'download',completed,total,...summary});},
       {signal:controller.signal,requireProfileFolder:true});
     progress.finish('complete');
-    await s.createAndAdd(`${summary.saved.toLocaleString()} files saved${summary.skipped?'; '+summary.skipped.toLocaleString()+' already on disk':''}. Use the browser's downloads to open the profile folder.`, 'default');
   } catch (error) {
     if(error.diagnostic && typeof chrome!=='undefined' && chrome.storage?.local){
       try{await chrome.storage.local.set({lastBatchDiagnostic:{version:chrome.runtime.getManifest().version,
         time:new Date().toISOString(),...error.diagnostic}});}catch{}
     }
-    progress?.finish('stopped');
-    if (error.name !== 'AbortError') {
-      await s.createAndAdd(`Download All stopped: ${error.message}`, 'warn', true, null);
-    }
+    if (progress) progress.finish('stopped', error.name === 'AbortError' ? undefined : error.message);
+    else if (error.name !== 'AbortError') await s.createAndAdd(error.message, 'warn');
   } finally {
     this.localFirstPage = undefined;
     this.localSeenMedia = undefined;

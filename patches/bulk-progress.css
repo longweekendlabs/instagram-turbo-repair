@@ -1,9 +1,68 @@
-#lwl-bulk-progress{position:fixed;right:20px;bottom:20px;z-index:2147483647;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 16px;max-width:min(470px,calc(100vw - 40px));padding:15px 18px;border:1px solid #55d9cc66;border-radius:10px;background:#101b2bf5;color:#e7eef6;box-shadow:0 4px 18px #0005;font:14px/1.5 system-ui,sans-serif}
-#lwl-bulk-progress .lwl-bulk-label{grid-column:1;overflow-wrap:anywhere}
-#lwl-bulk-progress button{grid-column:2;grid-row:1/3;align-self:center;border:1px solid #7d92aa;border-radius:5px;background:#213348;color:#fff;padding:6px 12px;cursor:pointer}
-#lwl-bulk-progress button:focus-visible{outline:2px solid #55d9cc;outline-offset:2px}
-#lwl-bulk-progress .lwl-bulk-bar{grid-column:1;height:4px;overflow:hidden;background:#ffffff26;border-radius:3px}
-#lwl-bulk-progress .lwl-bulk-bar>div{height:100%;background:#55d9cc}
-#lwl-bulk-progress .indeterminate>div{width:30%;animation:lwl-bulk-scan 1.4s ease-in-out infinite alternate}
-@keyframes lwl-bulk-scan{from{transform:translateX(0)}to{transform:translateX(230%)}}
-@media(prefers-reduced-motion:reduce){#lwl-bulk-progress .indeterminate>div{animation:none;width:100%;opacity:.4}}
+#lwl-download-banners {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2147483647;
+  width: min(380px, calc(100vw - 40px));
+  display: grid;
+  gap: 8px;
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+}
+.lwl-download-banner {
+  box-sizing: border-box;
+  height: 90px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  grid-template-rows: 52px 4px;
+  align-content: center;
+  gap: 6px 12px;
+  padding: 12px 14px;
+  border: 1px solid #55d9cc66;
+  border-radius: 10px;
+  background: #101b2bf5;
+  color: #e7eef6;
+  font: 14px/18px system-ui, sans-serif;
+  transition: opacity 160ms ease;
+}
+.lwl-download-fade { opacity: 0; pointer-events: none; }
+.lwl-download-status { grid-column: 1; min-width: 0; }
+.lwl-bulk-label { font-weight: 600; }
+.lwl-download-detail {
+  height: 34px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: #c0cedc;
+  font-size: 13px;
+  line-height: 17px;
+}
+.lwl-download-banner button {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  width: 100%;
+  margin: 0;
+  padding: 5px 6px;
+  border: 1px solid #7d92aa;
+  border-radius: 5px;
+  background: #213348;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.lwl-download-banner button[hidden] { visibility: hidden; }
+.lwl-download-banner :focus-visible { outline: 2px solid #55d9cc; outline-offset: 2px; }
+.lwl-bulk-bar {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  overflow: hidden;
+  background: #ffffff26;
+  border-radius: 3px;
+}
+.lwl-bulk-bar > div { height: 100%; background: #55d9cc; }
+.lwl-bulk-bar.indeterminate > div { width: 30%; animation: lwl-bulk-scan 1.4s ease-in-out infinite alternate; }
+@keyframes lwl-bulk-scan { from { transform: translateX(0); } to { transform: translateX(230%); } }
+@media (prefers-reduced-motion: reduce) {
+  .lwl-bulk-bar.indeterminate > div { animation: none; opacity: .4; }
+  .lwl-download-banner { transition: none; }
+}
