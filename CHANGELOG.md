@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [4.17.3.1] - 2026-11-16
+
+### Fixed
+
+- Keep carousel photos whose metadata includes an empty video list.
+- Report the slide number when a carousel lacks a usable source.
+
 ## [4.17.2.2] - 2026-11-11
 
 ### Fixed

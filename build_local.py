@@ -36,6 +36,23 @@ def main():
     start = source.index('function Oe(', source.index('async function Ie(item)'))
     end = source.index('function Me(e)', start)
     source = source[:start] + '''async function Oe(items,account){if(!items.length)return;try{await __lwlBrowserDownloads.download(items,{username:account?.username || items[0].username},()=>{});}catch(error){await s.createAndAdd(error.message,"warn");}}''' + source[end:]
+    start = source.index('static getBestMediaUrl(')
+    end = source.index('static getBestMediaDataItem(', start)
+    source = source[:start] + (ROOT / 'patches/post-media-methods.js').read_text() + source[end:]
+    source = replace_once(source,
+                          'for(let r of e.carousel_media)n.push({id:r.id,pk:r.pk,taken_at:r.taken_at,username:t,url:this.getBestMediaUrl(r)})',
+                          '''for (const [index, item] of e.carousel_media.entries()) {
+  try {
+    n.push({id:item.id,pk:item.pk,taken_at:item.taken_at || e.taken_at,username:t,url:this.getBestMediaUrl(item)});
+  } catch (error) {
+    throw Object.assign(new Error(`Slide ${index+1} of ${e.carousel_media.length}: ${error.message}`),{carouselSourceError:true});
+  }
+}''')
+    source = source.replace('catch(e){return void s.createAndAdd("Could not find post.","warn")}',
+                            'catch(e){return void s.createAndAdd(e?.carouselSourceError?e.message:"Could not find post.","warn")}')
+    source = replace_once(source,
+                          'catch(e){return Qe().then((()=>{Te(new Error("Could not find post"))})),void s.createAndAdd("Could not find post.","warn")}',
+                          'catch(e){return void s.createAndAdd(e?.carouselSourceError?e.message:"Could not find post.","warn")}')
     # Replace only the legacy story controller. The independent controller below follows SPA
     # navigation itself, without the tray map, private require() modules, or header selectors.
     story_start = source.index('let gt=class extends p{')
