@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [4.17.3.5] - 2026-11-22
+
+### Fixed
+
+- Inspect newly inserted or changed media instead of rescanning the existing feed for layout changes.
+- Stop post-button retries after their intended limit instead of polling indefinitely.
+- Avoid rebuilding post buttons for text counters and the extension's own controls.
+
 ## [4.17.3.4] - 2026-11-16
 
 ### Fixed

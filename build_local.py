@@ -24,6 +24,14 @@ def main():
     if manifest['version'] != '4.12.16':
         raise RuntimeError('Only the inspected upstream version is supported')
     source = (SOURCE / 'js/extension.js').read_text()
+    # Upstream uses OR and reverses the limit: after 20 attempts it never stops.
+    retry = '(0===t.length||e<=n)'
+    if source.count(retry) != 4:
+        raise RuntimeError('Expected four post-control retry limits')
+    source = source.replace(retry, '(0===t.length&&n<e)')
+    source = replace_once(source,
+        'changeCallback(){this.timeout&&clearTimeout(this.timeout),this.timeout=setTimeout((()=>{this.emit(null)}),100)}',
+        (ROOT / 'patches/button-observer.js').read_text().strip())
     start = source.index('static downloadContent(){', source.index('let et=Ze=class extends p{'))
     end = source.index('createDownloadButton(){', start)
     methods = (ROOT / 'patches/bulk-methods.js').read_text()
@@ -148,11 +156,8 @@ static loadPostFromShortcode(shortcode,signal){
     inject = inject[:start] + observer + inject[end:]
     start = inject.index('function s(e){let n=e.querySelectorAll(')
     end = inject.index('!function e(){try{sessionStorage.setItem', start)
-    scan = inject[start:end].replace('e.setAttribute("__igdl_id",n)', 'writePostId(e,n)')
-    write_id = '''function writePostId(element,id){
-      if(element.getAttribute("__igdl_id")!==String(id))element.setAttribute("__igdl_id",id);
-    }'''
-    inject_path.write_text(inject[:start] + write_id + scan + inject[end:])
+    scanner = (ROOT / 'patches/post-scanner.js').read_text()
+    inject_path.write_text(inject[:start] + scanner + inject[end:])
     shutil.copy2(ROOT / 'patches/bulk-api.js', OUTPUT / 'js/local-bulk-api.js')
     shutil.copy2(ROOT / 'patches/browser-downloads.js', OUTPUT / 'js/browser-downloads.js')
     shutil.copy2(ROOT / 'patches/bulk-progress.js', OUTPUT / 'js/bulk-progress.js')
