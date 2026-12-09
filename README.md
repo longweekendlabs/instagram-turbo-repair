@@ -22,6 +22,8 @@ Open a profile and choose **Download All** for a batch, or use the download butt
 
 Automatic folders are enabled by default. You can choose RegExp Organizer mode in the extension's options if you prefer to manage Instagram routing there.
 
+<img src="docs/screenshots/settings.png" alt="The settings page: automatic date and profile folders, the quiet download option and an example download path" />
+
 ## Feedback
 
 Report a bug or request through [GitHub Issues](https://github.com/longweekendlabs/instagram-turbo-repair/issues).
