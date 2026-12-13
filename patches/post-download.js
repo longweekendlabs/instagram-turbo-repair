@@ -30,9 +30,36 @@ async function lookupPost(progress, load) {
 function finishPostLookup(progress, error) {
   const reason = progress.lookupController.signal.reason || error;
   const detail = reason?.name === 'AbortError' ? undefined
-    : reason?.name === 'TimeoutError' || reason?.carouselSourceError ? reason.message
+    : reason?.name === 'TimeoutError' || reason?.carouselSourceError || reason?.postLookupError ? reason.message
     : 'Could not find post.';
   progress.finish('stopped', detail);
+}
+
+function reelMediaId(reel) {
+  if (!reel) return;
+  const videos = [...reel.querySelectorAll('video')];
+  const shortcode = path => path?.match(/^\/reels?\/([A-Za-z0-9_-]{1,28})\/?(?:[?#].*)?$/)?.[1];
+  const links = new Set([...reel.querySelectorAll('a[href^="/reel/"], a[href^="/reels/"]')]
+    .map(anchor => shortcode(anchor.getAttribute('href'))).filter(Boolean));
+  if (links.size === 1) return Xe.getIdFromShortcode([...links][0]);
+  const ids = new Set(videos.map(video=>video.getAttribute('__igdl_id')).filter(id=>/^\d+$/.test(id || '')));
+  if (ids.size === 1) return [...ids][0];
+  const code = shortcode(location.pathname);
+  if (videos.length === 1 && !links.size && code) return Xe.getIdFromShortcode(code);
+}
+
+async function postResponse(response) {
+  const stop = message => Object.assign(new Error(message), {postLookupError:true});
+  if (response.status === 429) throw stop('Instagram rate-limited this download. Try again later.');
+  if ([401,403].includes(response.status) || /\/(accounts\/login|challenge|checkpoint)(\/|$)/.test(new URL(response.url || location.href).pathname)) {
+    throw stop('Instagram restricted this post lookup. Check your session and access on Instagram.');
+  }
+  if (!response.ok) return;
+  const data = await response.json().catch(() => undefined);
+  if (data?.challenge || data?.checkpoint_url || /login_required|challenge_required|checkpoint_required|feedback_required/.test(data?.message || '')) {
+    throw stop('Instagram restricted this post lookup. Check your session and access on Instagram.');
+  }
+  return data;
 }
 
 function requestPostFromPage(shortcode, signal) {

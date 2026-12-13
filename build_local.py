@@ -96,25 +96,64 @@ def main():
     source, lookup_count = lookup.subn(share_post_banner, source)
     if lookup_count != 5:
         raise RuntimeError('Expected five post lookup indicators')
-    for old, new in [
-        ('static getDownloadInfo(e,n=-1)', 'static getDownloadInfo(e,n=-1,signal)'),
-        ('Je.fetchMediaItem(e,a.appId,a.wwwClaim)', 'Je.fetchMediaItem(e,a.appId,a.wwwClaim,signal)'),
-        ('Ve.loadPostFromId(e);if(!t)', 'Ve.loadPostFromId(e,signal);if(!t)'),
-        ('static fetchMediaItem(e,n,r)', 'static fetchMediaItem(e,n,r,signal)'),
-        ('const o={headers:{"x-ig-app-id":n,"x-ig-www-claim":r}}',
-         'const o={signal,headers:{"x-ig-app-id":n,"x-ig-www-claim":r}}'),
-        ('catch(e){De((n=>{n.setExtra("mediaResponse",t),Te(e)}))}',
-         'catch(e){signal?.throwIfAborted();De((n=>{n.setExtra("mediaResponse",t),Te(e)}))}'),
-    ]:
-        source = replace_once(source, old, new)
+    source = replace_once(source, 'const t=e.parentElement.querySelector("video[__igdl_id]"),r=createPostLookup();const i=null==t?void 0:t.getAttribute("__igdl_id");',
+                          'const r=createPostLookup(),i=reelMediaId(e.parentElement);if(!i)return r.finish("stopped","Could not identify this reel.");')
+    source = replace_once(source, 'c||(c=Je.getIgId(null!=a?a:r,!1))',
+                          'c||(c=(location.pathname.startsWith("/reel/") && reelMediaId(r)) || Je.getIgId(null!=a?a:r,!1))')
+    start = source.index('static getDownloadInfo(')
+    end = source.index('static getIdFromReactElement(', start)
+    source = source[:start] + '''static async getDownloadInfo(id,index=-1,signal){
+  if (!/^\\d+$/.test(id || '')) throw new Error('Invalid Instagram media ID.');
+  const {appId,wwwClaim}=__turboLocalRepair.headers();
+  const item=await Je.fetchMediaItem(id,appId,wwwClaim,signal);
+  let items, parseError;
+  if(item)try{items=Je.getAllDownloadableMediaItems(item);}catch(error){parseError=error;}
+  if(!items?.length){
+    const post=await Ve.loadPostFromId(id,signal);
+    if(!post)throw parseError || new Error('Could not find post.');
+    items=Ve.getAllDownloadableMediaItems(post);
+  }
+  const username=items[0]?.username;
+  if(items.length>=2 && index>=0)items=items[index]?[items[index]]:[];
+  if(!items.length)throw new Error('Could not find post media.');
+  return {items,username};
+}''' + source[end:]
+    start = source.index('static fetchMediaItem(')
+    end = source.index('static getBestMediaUrl(', start)
+    source = source[:start] + '''static async fetchMediaItem(id,appId,wwwClaim,signal){
+  const response=await fetch('https://www.instagram.com/api/v1/media/'+id+'/info/',{
+    signal,headers:{'x-ig-app-id':appId,'x-ig-www-claim':wwwClaim || '0'}
+  }).catch(()=>{signal?.throwIfAborted();});
+  const data=response && await postResponse(response);
+  return data?.items?.find(item=>String(item?.id || item?.pk || '').split('_')[0]===String(id));
+}''' + source[end:]
     start = source.index('static loadPostFromId(')
     end = source.index('static loadPostFromShortcodeFallback(', start)
     source = source[:start] + '''static loadPostFromId(id,signal){return this.loadPostFromShortcode(Xe.getShortcodeFromId(id),signal)}
-static loadPostFromShortcode(shortcode,signal){
-  return sessionStorage.getItem("__ig_has_require")?requestPostFromPage(shortcode,signal):Ge.loadPostFromShortcodeFallback(shortcode,signal)
+static async loadPostFromShortcode(shortcode,signal){
+  if(sessionStorage.getItem("__ig_has_require")){
+    const windowSignal=AbortSignal.timeout(5000);
+    const bridgeSignal=signal?AbortSignal.any([signal,windowSignal]):windowSignal;
+    const post=await requestPostFromPage(shortcode,bridgeSignal).catch(()=>{signal?.throwIfAborted();});
+    signal?.throwIfAborted();
+    if(post?.restricted)throw Object.assign(new Error('Instagram restricted this post lookup. Check your session and access on Instagram.'),{postLookupError:true});
+    if((post?.owner?.username || post?.user?.username) && (post.video_url || post.video_versions?.length || post.video_resources?.length ||
+        post.videoDeliveryLegacyFields || post.videoDeliveryResponseFragment ||
+        (!post.is_video && (post.display_url || post.display_resources?.length || post.image_versions2?.candidates?.length ||
+          post.edge_sidecar_to_children || post.carousel_media?.length))))return post;
+  }
+  return Ge.loadPostFromShortcodeFallback(shortcode,signal);
 }''' + source[end:]
     source = replace_once(source, 'static loadPostFromShortcodeFallback(e)', 'static loadPostFromShortcodeFallback(e,signal)')
     source = replace_once(source, '&variables={"shortcode":"${e}"}`)', '&variables={"shortcode":"${e}"}`,{signal})')
+    source = replace_once(source, 'return(yield t.json()).data.shortcode_media', 'return (yield postResponse(t))?.data?.shortcode_media')
+    start = source.index('static getAllDownloadableMediaItems(', source.index('static loadPostFromShortcodeFallback('))
+    end = source.index('static getOwnerUsername(', start)
+    source = source[:start] + '''static getAllDownloadableMediaItems(post){
+  const carousel=post.edge_sidecar_to_children?.edges;
+  return Je.getAllDownloadableMediaItems({...post,user:post.owner || post.user,taken_at:post.taken_at_timestamp || post.taken_at,
+    carousel_media:carousel?.map(({node})=>node) || post.carousel_media});
+}''' + source[end:]
     # Replace only the legacy story controller. The independent controller below follows SPA
     # navigation itself, without the tray map, private require() modules, or header selectors.
     story_start = source.index('let gt=class extends p{')
@@ -150,6 +189,15 @@ static loadPostFromShortcode(shortcode,signal){
     (OUTPUT / 'js/extension.js').write_text(source)
     inject_path = OUTPUT / 'js/inject.js'
     inject = inject_path.read_text()
+    inject = replace_once(inject, 'const r=t.shortcode,n=await async function(e)',
+                          'let i;try{const r=t.shortcode,n=await async function(e)')
+    start = inject.index('(r);let i;try{i=n.xdt_shortcode_media')
+    end = inject.index('return void e.ports[0].postMessage(i)', start) + len('return void e.ports[0].postMessage(i)')
+    inject = inject[:start] + ('(r);const media=n?.xdt_shortcode_media,fragments=media?.__fragments;'
+                          'i=fragments?.PolarisPostActionLoadPostQueryInlineFragment || '
+                          'fragments?.PolarisPostActionLoadPostQueryInlineFragmentWithoutRelatedProfiles || media}'
+                          'catch(error){if([401,403,429].includes(error?.status))i={restricted:true}}'
+                          'try{e.ports[0].postMessage(i)}finally{e.ports[0].close()}return') + inject[end:]
     start = inject.index('const o={attributes:!0,childList:!0,subtree:!0},a=new MutationObserver')
     end = inject.index(';!function e(){try{const e=document.querySelector("body")', start)
     observer = (ROOT / 'patches/post-observer.js').read_text()

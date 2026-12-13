@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [4.17.3.6] - 2026-12-13
+
+### Fixed
+
+- Identify single reels from their permalink when Instagram leaves the video untagged.
+- Recover incomplete post metadata through the fallback lookup without waiting out a stalled page response.
+- Save available stories when a batch contains expired or incomplete entries, and report how many were unavailable.
+
 ## [4.17.3.5] - 2026-11-22
 
 ### Fixed

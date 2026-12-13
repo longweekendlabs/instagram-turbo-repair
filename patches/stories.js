@@ -13,8 +13,10 @@ globalThis.__lwlStories = (() => {
   }
 
   function mediaId(item) {
-    const value = String(item?.id || item?.pk || '').split('_')[0];
-    return /^\d+$/.test(value) ? value : undefined;
+    for (const candidate of [item?.id,item?.pk]) {
+      const value = String(candidate || '').split('_')[0];
+      if (/^\d+$/.test(value)) return value;
+    }
   }
 
   function mediaURL(value) {
@@ -26,7 +28,7 @@ globalThis.__lwlStories = (() => {
   }
 
   function best(candidates) {
-    return (candidates || []).map(item=>({...item,url:item.url || item.src,width:item.width || item.config_width,height:item.height || item.config_height})).filter(item => mediaURL(item.url))
+    return (candidates || []).filter(Boolean).map(item=>({...item,url:item.url || item.src,width:item.width || item.config_width,height:item.height || item.config_height})).filter(item => mediaURL(item.url))
       .sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0))[0]?.url;
   }
 
@@ -34,7 +36,7 @@ globalThis.__lwlStories = (() => {
     if (!usernamePattern.test(username || '')) throw new Error('Could not identify the story owner.');
     const isVideo = item.media_type === 2 || item.is_video || item.video_versions?.length > 0 || item.video_resources?.length>0;
     const url = isVideo ? best([...(item.video_versions || []),...(item.video_resources || [])]) || mediaURL(item.video_url)
-      : best(item.image_versions2?.candidates || item.display_resources) || mediaURL(item.display_url);
+      : best([...(item.image_versions2?.candidates || []),...(item.display_resources || [])]) || mediaURL(item.display_url);
     if (!url) throw new Error(isVideo ? 'Instagram did not return a downloadable video for this story.' : 'Instagram did not return a story image.');
     const id = mediaId(item);
     if (!id) throw new Error('Instagram returned an invalid story ID.');
@@ -78,17 +80,18 @@ globalThis.__lwlStories = (() => {
       const headers = __turboLocalRepair.headers();
       const profile = await __turboLocalRepair.open(target.username, headers.appId, headers.wwwClaim);
       if (!/^\d+$/.test(profile.id || '')) throw new Error('Could not resolve the story owner ID.');
-      key = profile.id;
+      key = String(profile.id);
     }
-    let data,result;
+    let data;
     try{data=await request('/api/v1/feed/reels_media/?reel_ids=' + encodeURIComponent(key));}
     catch(error){
       if(!target.highlightId || (error.status!==404 && !(error.status>=500)))throw error;
       const variables={reel_ids:[],tag_names:[],location_ids:[],highlight_reel_ids:[target.highlightId],precomposed_overlay:false};
       data=await request('/graphql/query/?'+new URLSearchParams({query_hash:'45246d3fe16ccc6577e0bd297a5db1ab',variables:JSON.stringify(variables)}));
-      result=data.data?.reels_media?.find(item=>[target.highlightId,key].includes(String(item.id)));
     }
-    result ||= data.reels?.[key] || (Array.isArray(data.reels_media) && data.reels_media.find(item => String(item.id) === key));
+    const reels = data.reels_media || data.data?.reels_media;
+    const result = data.reels?.[key] || (Array.isArray(reels) && reels.find(item =>
+      [key,target.highlightId].filter(Boolean).includes(String(item?.id))));
     if (!result || !Array.isArray(result.items) || !result.items.length) throw new Error('Instagram returned no accessible stories. They may have expired.');
     const username = result.user?.username || result.owner?.username || target.username;
     if(!usernamePattern.test(username || ''))throw new Error('Could not identify the highlight owner.');
@@ -116,8 +119,39 @@ globalThis.__lwlStories = (() => {
     if (!usernamePattern.test(username || '') || (target.username && username.toLowerCase() !== target.username.toLowerCase())) return null;
     const raw = all ? payload.items : payload.current ? [payload.current] : [];
     if (!Array.isArray(raw) || !raw.length) return all?null:displayed({...target,username},snapshot);
+    if (all) return {username,items:raw};
     if (!all && (target.mediaId || snapshot?.id) && mediaId(raw[0]) !== (target.mediaId || snapshot.id)) return null;
-    try {return {username, items:raw.map(item=>normalize(item,username))};} catch {return all?null:displayed({...target,username},snapshot);}
+    try {return {username, items:raw.map(item=>normalize(item,username))};} catch {return displayed({...target,username},snapshot);}
+  }
+
+  function storyBatch(result, cached) {
+    const {username} = result;
+    const items = [], seen = new Set();
+    const cachedById = new Map((cached?.items || []).map(item => [mediaId(item),item]));
+    const ownerMatches = record => !record?.user?.username ||
+      record.user.username.toLowerCase() === username.toLowerCase();
+    let unavailable = 0;
+    for (const item of result.items) {
+      const id = mediaId(item);
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      if (!id || !ownerMatches(item)) {unavailable++; continue;}
+      const cachedItem = cachedById.get(id);
+      const fallback = ownerMatches(cachedItem) ? cachedItem : undefined;
+      // If the viewer identifies this ID as video, a thumbnail-only record is incomplete.
+      const knownVideo = item.media_type === 2 || item.is_video || fallback?.media_type === 2;
+      let normalized;
+      for (const candidate of [item,fallback]) {
+        if (!candidate) continue;
+        try {
+          normalized = normalize(knownVideo ? {...candidate,media_type:2} : candidate,username);
+          break;
+        } catch {}
+      }
+      if (normalized) items.push(normalized);
+      else unavailable++;
+    }
+    return {username,items,unavailable};
   }
 
   function displayed(target,snapshot) {
@@ -137,6 +171,14 @@ globalThis.__lwlStories = (() => {
     target = {...target};
     snapshot = snapshot && {...snapshot};
     const alreadyLoaded = await loaded(target,snapshot,all);
+    if (all) {
+      const cached = alreadyLoaded && storyBatch(alreadyLoaded);
+      if (cached?.items.length && !cached.unavailable) return cached;
+      const result = await reel(target);
+      const batch = storyBatch(result,alreadyLoaded);
+      if (!batch.items.length) throw new Error('Instagram did not return downloadable files for these stories.');
+      return batch;
+    }
     if (alreadyLoaded) return alreadyLoaded;
     if(!all && snapshot?.isVideo && snapshot.fromViewer && snapshot.url?.startsWith('blob:') && typeof window!=='undefined' && typeof MessageChannel!=='undefined'){
       if(status)status.textContent='Saving buffered video…';
@@ -169,7 +211,6 @@ globalThis.__lwlStories = (() => {
       }
     }
     const result = await reel(target);
-    if (all) return {username: result.username, items: result.items.map(item => normalize(item, result.username))};
     let matches = id ? result.items.filter(item => mediaId(item) === id) : [];
     if (!id && snapshot) matches = result.items.filter(item => {
       const candidates = [...(item.video_versions || item.video_resources || []), ...(item.image_versions2?.candidates || item.display_resources || [])];
@@ -208,12 +249,15 @@ globalThis.__lwlStories = (() => {
     status.textContent = all ? 'Finding stories…' : 'Finding current story…';
     try {
       const result = await resolve(target, snapshot, all);
-      let already=0;
+      let already=0, failed=0;
       await __lwlBrowserDownloads.download(result.items, {username: result.username}, (done, total,stats) => {
         already=stats?.skipped || 0;
+        failed=stats?.unavailable || 0;
         status.textContent = `${done}/${total} files${already?' · '+already+' already on disk':''}…`;
-      });
-      status.textContent = already===result.items.length?'Already saved in today’s date folder.':`${result.items.length-already} saved${already?' · '+already+' already on disk':''}.`;
+      }, {continueUnavailable:all});
+      const unavailable = (result.unavailable || 0) + failed;
+      status.textContent = already===result.items.length && !unavailable ? 'Already saved in today’s date folder.'
+        : `${result.items.length-already-failed} saved${already?' · '+already+' already on disk':''}${unavailable?' · '+unavailable+' unavailable':''}.`;
     } catch (error) {
       status.textContent = error.message;
       if(typeof chrome!=='undefined' && chrome.storage?.local){
@@ -254,7 +298,8 @@ globalThis.__lwlStories = (() => {
       return;
     }
     if (!toolbar) createToolbar();
-    const key = JSON.stringify(current);
+    // Stories advance automatically while downloads are running. Keep the result for this reel.
+    const key = current.highlightId ? 'highlight:' + current.highlightId : 'user:' + current.username.toLowerCase();
     if (!busy && currentKey !== key) {status.textContent = ''; currentKey = key;}
     const parent = document.fullscreenElement || document.body;
     if (toolbar.parentElement !== parent) parent.appendChild(toolbar);

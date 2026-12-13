@@ -28,15 +28,16 @@ globalThis.__lwlStoryPage = (() => {
   function clean(value, fallback) {
     if (!value || typeof value !== 'object') return null;
     const id = idOf(value);
-    const images = value.image_versions2?.candidates || value.display_resources;
+    const images = [...(Array.isArray(value.image_versions2?.candidates) ? value.image_versions2.candidates : []),
+      ...(Array.isArray(value.display_resources) ? value.display_resources : [])];
     const photos = (Array.isArray(images) ? images : [])
-      .filter(item => urlOf(item.url || item.src)).map(item => ({url:item.url || item.src,
+      .filter(item => urlOf(item?.url || item?.src)).map(item => ({url:item.url || item.src,
         width:item.width || item.config_width || 0, height:item.height || item.config_height || 0}));
     if (urlOf(value.display_url)) photos.push({url:value.display_url, width:0, height:0});
-    const videos = [...(Array.isArray(value.video_versions)?value.video_versions:[]),...(Array.isArray(value.video_resources)?value.video_resources:[])].filter(item => urlOf(item.url || item.src))
+    const videos = [...(Array.isArray(value.video_versions)?value.video_versions:[]),...(Array.isArray(value.video_resources)?value.video_resources:[])].filter(item => urlOf(item?.url || item?.src))
       .map(item => ({url:item.url || item.src,width:item.width || item.config_width || 0,height:item.height || item.config_height || 0}));
     if (urlOf(value.video_url)) videos.push({url:value.video_url,width:0,height:0});
-    if (!id || (!photos.length && !videos.length)) return null;
+    if (!id || (!photos.length && !videos.length && !value.is_video && value.media_type !== 2)) return null;
     return {id, pk:id, user:{username:ownerOf(value,fallback)},
       media_type:value.media_type === 2 || value.is_video || videos.length ? 2 : 1,
       taken_at:value.taken_at || value.taken_at_timestamp || 0,
@@ -79,11 +80,11 @@ globalThis.__lwlStoryPage = (() => {
       const reelId = String(value.id || '');
       const items = Array.isArray(value.items) ? value.items : undefined;
       if (items && (reelId.startsWith('highlight:') || (defaultKey === 'highlight:' + reelId))) key = reelId.startsWith('highlight:') ? reelId : defaultKey;
-      else if (items && owner) key = 'user:' + owner.toLowerCase();
+      else if (items) key = /^\d+$/.test(reelId) && owner ? 'user:' + owner.toLowerCase() : undefined;
       const item = clean(value,owner);
       if (item) remember(item);
       if (items && key) {
-        const list = items.map(item => clean(item,owner)).filter(Boolean);
+        const list = items.map(item => clean(item,owner) || {id:idOf(item),user:{username:ownerOf(item,owner)}});
         if (list.length) reels.set(key,list.slice(0,cacheLimit));
         while (reels.size > 20) reels.delete(reels.keys().next().value);
       }
@@ -174,7 +175,10 @@ globalThis.__lwlStoryPage = (() => {
     }
     if (!current?.user.username && current && owner) current = {...current,user:{username:owner}};
     if (target.username && current?.user.username?.toLowerCase() !== target.username.toLowerCase()) current = undefined;
-    const items = reels.get(key) || [];
+    const items = (reels.get(key) || []).map(item => {
+      const recent = media.get(item.id);
+      return recent?.user.username?.toLowerCase() === item.user.username?.toLowerCase() && recent ? recent : item;
+    });
     diagnostic.hasOwner=!!(current?.user.username || items[0]?.user.username || owner);
     diagnostic.currentFound=!!current;diagnostic.currentVideoSources=current?.video_versions.length || 0;
     return {current:current || null, items, username:current?.user.username || items[0]?.user.username || owner,diagnostic};

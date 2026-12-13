@@ -92,3 +92,69 @@ test('deployed legacy post, carousel and avatar helpers all use managed date-fol
   assert.equal(updates.at(-1).saved,1);
   assert.deepEqual(finishes.at(-1),['stopped','Transfer interrupted']);
 });
+
+test('deployed reel target can resolve an untagged reel from its permalink',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../extension/js/extension.js'),'utf8');
+  const start=source.indexOf('function createPostLookup()'),end=source.indexOf('async function savePostItems(',start);
+  const context=vm.createContext({
+    location:{pathname:'/reel/Ab_c-1/'},
+    Xe:{getIdFromShortcode(code){assert.equal(code,'Ab_c-1');return '123';}}
+  });
+  vm.runInContext(source.slice(start,end),context);
+  const reel=(videos,links=[])=>({querySelectorAll:selector=>selector==='video'?videos:links});
+  const video={getAttribute:()=>null};
+  assert.equal(context.reelMediaId(reel([video])), '123');
+  assert.equal(context.reelMediaId(reel([video,video])), undefined);
+  context.location.pathname='/reels/Ab_c-1/';
+  assert.equal(context.reelMediaId(reel([video])), '123');
+  context.location.pathname='/reels/';
+  assert.equal(context.reelMediaId(reel([video],[{getAttribute:()=>'/reel/Ab_c-1/'}])), '123');
+  assert.equal(context.reelMediaId(reel([video])), undefined);
+});
+
+test('deployed post lookup can use claim 0 and recover an incomplete video response',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../extension/js/extension.js'),'utf8');
+  const method=(start,end)=>{
+    const index=source.indexOf(start);
+    const limit=source.indexOf(end,index);
+    assert.ok(index>=0 && limit>index,start);
+    return source.slice(index,limit);
+  };
+  const post={id:'123',media_type:2,user:{username:'example'},video_versions:[]};
+  const calls=[];
+  let status=200;
+  const context=vm.createContext({
+    URL,AbortSignal,URLSearchParams,MessageChannel:require('node:worker_threads').MessageChannel,
+    sessionStorage:{getItem:()=>true},
+    window:{postMessage(message,origin,[port]){port.postMessage(undefined);port.close();}},
+    __turboLocalRepair:{headers:()=>({appId:'fixture',wwwClaim:'0'})},
+    fetch:async(url,options)=>{
+      calls.push({url,options});
+      const meta=url.includes('/media/123/info/');
+      return {url,status,ok:status===200,json:async()=>meta?{items:[post]}:{
+        data:{shortcode_media:{...post,owner:post.user,
+          video_resources:[{src:'https://scontent.cdninstagram.com/reel.mp4'}]}}
+      }};
+    }
+  });
+  const lookup=method('static async getDownloadInfo(','static getIdFromReactElement(');
+  const page=method('static loadPostFromId(','static getOwnerUsername(');
+  vm.runInContext(method('async function postResponse(','async function savePostItems(')+
+    'class Je{'+method('static async fetchMediaItem(','static getIgId(')+'}'+
+    'class Ge{'+page+'} const Ve=Ge;'+
+    'class Xe{static getShortcodeFromId(){return "test";}'+lookup+'} globalThis.Xe=Xe;',context);
+  context.t=async(_self,_args,_promise,gen)=>{
+    const iterator=gen();
+    let result=iterator.next();
+    while(!result.done)result=iterator.next(await result.value);
+    return result.value;
+  };
+  const result=await context.Xe.getDownloadInfo('123');
+  assert.equal(result.items[0].url,'https://scontent.cdninstagram.com/reel.mp4');
+  assert.equal(calls[0].options.headers['x-ig-www-claim'],'0');
+  assert.equal(calls.length,2);
+  calls.length=0;
+  status=429;
+  await assert.rejects(()=>context.Xe.getDownloadInfo('123'),/rate-limited/);
+  assert.equal(calls.length,1);
+});

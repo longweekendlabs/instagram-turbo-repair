@@ -50,7 +50,8 @@ async function harness({fetchStatus=200,waitForAbort=false,override=false,holdDo
   const offscreenContext=vm.createContext({chrome:offscreenChrome,URL:BlobURL,AbortController,AbortSignal,caches:cacheStorage,Response,Blob,atob,fetch:async(url,options)=>{
     fetches.push({url,options});
     if(waitForAbort)return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>{fetchAborted=true;reject(Object.assign(new Error('Stopped'),{name:'AbortError'}));},{once:true}));
-    return {ok:control.fetchStatus===200,status:control.fetchStatus,blob:async()=>new Blob(['x'.repeat(100)],{type:'image/jpeg'})};
+    const status=typeof control.fetchStatus==='function'?control.fetchStatus(url):control.fetchStatus;
+    return {ok:status===200,status,blob:async()=>new Blob(['x'.repeat(100)],{type:'image/jpeg'})};
   }});
   vm.runInContext(readFileSync(join(root,'extension/js/media-cache.js'),'utf8'),offscreenContext);
   vm.runInContext(readFileSync(join(root,'extension/js/offscreen.js'),'utf8'),offscreenContext);
@@ -86,6 +87,21 @@ test('automatic media HTTP failures stop without creating a browser download',as
   assert.equal(env.saved.length,0);
   assert.equal(env.fetches.length,1);
   assert.deepEqual(env.session,{});
+});
+test('a story batch continues after an expired file and still stops on access failures',async()=>{
+  const missing={...media,id:'124',url:'https://scontent.example.cdninstagram.com/missing.jpg'};
+  const env=await harness({fetchStatus:url=>url===missing.url?410:200});
+  const progress=[];
+  assert.equal(await env.api.download([missing,media],{username:'example'},(...args)=>progress.push(args),{continueUnavailable:true}),2);
+  assert.equal(env.saved.length,1);
+  assert.deepEqual(progress.at(-1).slice(0,2),[2,2]);
+  assert.equal(progress.at(-1)[2].unavailable,1);
+  assert.equal(progress.at(-1)[2].saved,1);
+  assert.deepEqual(env.session,{});
+  const denied=await harness({fetchStatus:429});
+  await assert.rejects(() => denied.api.download([media,missing],{username:'example'},()=>{},
+    {continueUnavailable:true}),/429/);
+  assert.equal(denied.fetches.length,1);
 });
 test('Stop aborts an offscreen fetch and discards its session record',async()=>{
   const env=await harness({waitForAbort:true});

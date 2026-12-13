@@ -23,8 +23,12 @@ globalThis.__lwlBrowserDownloads = (() => {
     const {mode}=await message({type:'lwlDownloadMode'});
     const controller=mode==='builtin'?new AbortController():null;
     const signal=controller?(options.signal?AbortSignal.any([controller.signal,options.signal]):controller.signal):options.signal;
-    let completed=0,saved=0,skipped=0,cacheHits=0,batch,port;
-    async function report(){await onProgress(completed,items.length,{saved,skipped,cacheHits});}
+    let completed=0,saved=0,skipped=0,cacheHits=0,unavailable=0,batch,port;
+    async function report(){
+      const stats={saved,skipped,cacheHits};
+      if(options.continueUnavailable)stats.unavailable=unavailable;
+      await onProgress(completed,items.length,stats);
+    }
     async function one(media){
       signal?.throwIfAborted();
       const name=fileName(media);let url,token;
@@ -76,17 +80,29 @@ globalThis.__lwlBrowserDownloads = (() => {
         if(url)URL.revokeObjectURL(url);
       }
     }
+    async function transfer(media){
+      try{return await one(media);}
+      catch(error){
+        signal?.throwIfAborted();
+        const missing = /^Instagram refused a media file \(HTTP (404|410)\)\.|^Instagram returned an empty media file\.|^Unsupported media filename\./.test(error.message);
+        if(!options.continueUnavailable || !missing)throw error;
+        unavailable++;
+        completed++;
+        await report();
+        return false;
+      }
+    }
     try{
       if(mode==='builtin'){
         ({token:batch}=await message({type:'lwlBatchStart',quiet:!!options.requireProfileFolder || items.length>1}));
         if(chrome.runtime.connect)port=chrome.runtime.connect({name:'lwl-batch:'+batch});
         // Check the first actual save before allowing two concurrent transfers.
         let next=0;
-        while(next<items.length && !await one(items[next++])){}
-        async function run(){while(next<items.length){signal.throwIfAborted();await one(items[next++]);}}
+        while(next<items.length && !await transfer(items[next++])){}
+        async function run(){while(next<items.length){signal.throwIfAborted();await transfer(items[next++]);}}
         const workers=[run(),run()];
         try{await Promise.all(workers);}catch(error){controller.abort();await Promise.allSettled(workers);throw error;}
-      }else for(const media of items)await one(media);
+      }else for(const media of items)await transfer(media);
       return completed;
     }finally{
       if(batch)try{await message({type:'lwlBatchEnd',token:batch});}catch{}

@@ -180,3 +180,12 @@ test('build disables legacy tray controller and includes standalone story assets
   assert.ok(manifest.content_scripts[0].js.includes('js/stories.js'));
   assert.ok(manifest.content_scripts[0].css.includes('css/stories.css'));
 });
+
+test('a story batch keeps downloadable items and reports unavailable items',async()=>{
+  const env=setup([{data:{reels:{'999':{user:{username:'example'},items:[
+    {...photo('111'),media_type:2},photo('123'),photo('123')
+  ]}}}}]);
+  const result=await env.api.resolve({username:'example'}, {}, true);
+  assert.deepEqual(Array.from(result.items,item=>item.id),['123']);
+  assert.equal(result.unavailable,1);
+});

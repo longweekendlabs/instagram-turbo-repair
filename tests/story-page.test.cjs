@@ -41,6 +41,18 @@ test('all-highlight records come only from the matching reel',()=>{
   assert.ok(result.items.every(item=>item.user.username==='example'));
 });
 
+test('batch bridge retains incomplete entries and fills video sources only for matching IDs',()=>{
+  const env=bridgeSetup();
+  const incomplete={...item('456'),video_versions:[]};
+  env.element.__reactFiber$fixture.memoizedProps.reel.items=[item(),incomplete,{pk:'789'}];
+  env.api.collect(item('456'));
+  env.api.collect({...item('789'),user:{username:'different'}});
+  const result=env.api.read({target:{highlightId:'12'},pathname:'/stories/highlights/12/',snapshot:{url:env.element.currentSrc}});
+  assert.deepEqual(Array.from(result.items,entry=>entry.id),['123','456','789']);
+  assert.equal(result.items[1].video_versions[0].url,'https://scontent.fbcdn.net/456.mp4');
+  assert.equal(result.items[2].video_versions,undefined);
+});
+
 test('later thumbnail-only data cannot replace a known story video',()=>{
   const env=bridgeSetup();
   env.api.collect(item());
