@@ -67,6 +67,7 @@ test('deployed legacy post, carousel and avatar helpers all use managed date-fol
   let fail=false;
   const context=vm.createContext({
     AbortController,
+    recordPostFailure(){},
     __lwlBulkProgress:class {update(state){banner.update(state);}finish(...args){banner.finish(...args);}},
     __lwlBrowserDownloads:{async download(...args){
       writes.push(args);
@@ -157,4 +158,30 @@ test('deployed post lookup can use claim 0 and recover an incomplete video respo
   status=429;
   await assert.rejects(()=>context.Xe.getDownloadInfo('123'),/rate-limited/);
   assert.equal(calls.length,1);
+});
+
+test('a reel failure replaces the old diagnostic in an already-open Options page',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../extension/js/extension.js'),'utf8');
+  const start=source.indexOf('async function recordPostFailure('),end=source.indexOf('function reelMediaId(',start);
+  const version=require('../extension/manifest.json').version;
+  const items={lastStoryDiagnostic:{version:'4.17.3.5',time:'2026-12-04T12:38:29.386Z',kind:'story-resolution'}};
+  const ids=new Map(['matcher','destination','preview','version','failure-details','failure-section','failure-time'].map(id=>[id,{}]));
+  let onChanged;
+  const chrome={runtime:{getManifest:()=>({version})},storage:{
+    onChanged:{addListener(listener){onChanged=listener;}},
+    local:{async get(){return {...items};},async set(changes){Object.assign(items,changes);onChanged(changes,'local');}}
+  }};
+  const page=vm.createContext({chrome,location:{pathname:'/reel/fixture/'},
+    document:{getElementById:id=>ids.get(id),querySelectorAll:()=>[]}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../extension/settings.js'),'utf8'),page);
+  vm.runInContext(source.slice(start,end),page);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(ids.get('failure-time').textContent,/Earlier add-on version 4\.17\.3\.5/);
+  await page.recordPostFailure('lookup','media-id-missing');
+  const diagnostic=JSON.parse(ids.get('failure-details').value);
+  assert.equal(diagnostic.kind,'reel-download');
+  assert.equal(diagnostic.code,'media-id-missing');
+  assert.equal(diagnostic.version,version);
+  assert.doesNotMatch(JSON.stringify(diagnostic),/fixture/);
+  assert.doesNotMatch(ids.get('failure-time').textContent,/Earlier add-on version/);
 });

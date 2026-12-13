@@ -170,6 +170,8 @@ globalThis.__lwlStories = (() => {
     readDiagnostic=undefined;
     target = {...target};
     snapshot = snapshot && {...snapshot};
+    const id = target.mediaId || snapshot?.id;
+    const pathname = typeof location !== 'undefined' ? location.pathname : undefined;
     const alreadyLoaded = await loaded(target,snapshot,all);
     if (all) {
       const cached = alreadyLoaded && storyBatch(alreadyLoaded);
@@ -180,26 +182,32 @@ globalThis.__lwlStories = (() => {
       return batch;
     }
     if (alreadyLoaded) return alreadyLoaded;
-    if(!all && snapshot?.isVideo && snapshot.fromViewer && snapshot.url?.startsWith('blob:') && typeof window!=='undefined' && typeof MessageChannel!=='undefined'){
+    let recoveryError;
+    if(snapshot?.isVideo && snapshot.fromViewer && snapshot.url?.startsWith('blob:') && typeof window!=='undefined' && typeof MessageChannel!=='undefined'){
       if(status)status.textContent='Saving buffered video…';
       const payload=await new Promise(resolve=>{
         const channel=new MessageChannel(),timer=setTimeout(()=>{channel.port1.close();resolve({error:'Loaded-video recovery timed out. Let the video finish buffering, then try again.'});},22000);
         channel.port1.onmessage=event=>{clearTimeout(timer);channel.port1.close();resolve(event.data);};
-        window.postMessage({type:'lwlCaptureLoadedVideo',target,pathname:location.pathname,snapshot:{url:snapshot.url,id:snapshot.id,poster:snapshot.poster}},location.origin,[channel.port2]);
+        window.postMessage({type:'lwlCaptureLoadedVideo',target,pathname,snapshot:{url:snapshot.url,id:snapshot.id,poster:snapshot.poster}},location.origin,[channel.port2]);
       });
-      if(payload.error)throw Object.assign(new Error(payload.error),{diagnostic:{loadedVideoRecovery:true,captureMapped:!!payload.diagnostic?.captureMapped,captureBuffers:Number.isInteger(payload.diagnostic?.captureBuffers)?payload.diagnostic.captureBuffers:0,captureOverflow:!!payload.diagnostic?.captureOverflow}});
-      if(!usernamePattern.test(payload.username || '') || !payload.blob?.size || payload.blob.size>128*1024*1024)throw new Error('The loaded video could not be recovered.');
-      const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',await payload.blob.arrayBuffer()));
-      const id=target.mediaId || snapshot.id || 'loaded_'+Array.from(digest.slice(0,12),n=>n.toString(16).padStart(2,'0')).join('');
-      return {username:payload.username,items:[{username:payload.username,id,pk:id,taken_at:0,url:origin+'/lwl-loaded-video.mp4',blob:payload.blob}]};
+      if (!payload?.error && usernamePattern.test(payload?.username || '') && payload.blob?.size &&
+          payload.blob.size <= 128*1024*1024 && (!target.username || target.username.toLowerCase() === payload.username.toLowerCase())) {
+        const digest = id ? undefined : new Uint8Array(await crypto.subtle.digest('SHA-256',await payload.blob.arrayBuffer()));
+        const key = id || 'loaded_'+Array.from(digest.slice(0,12),n=>n.toString(16).padStart(2,'0')).join('');
+        return {username:payload.username,items:[{username:payload.username,id:key,pk:key,taken_at:0,url:origin+'/lwl-loaded-video.mp4',blob:payload.blob}]};
+      }
+      recoveryError = Object.assign(new Error(payload?.error || 'The loaded video could not be recovered.'), {diagnostic:{
+        loadedVideoRecovery:true,captureMapped:!!payload?.diagnostic?.captureMapped,
+        captureBuffers:Number.isInteger(payload?.diagnostic?.captureBuffers)?payload.diagnostic.captureBuffers:0,
+        captureOverflow:!!payload?.diagnostic?.captureOverflow
+      }});
+      if (!id && !mediaURL(snapshot.poster)) throw recoveryError;
+      if (status) status.textContent = 'Looking up story video…';
     }
-    if (!all) {
-      const visible = displayed(target,snapshot);
-      if (visible) return visible;
-    }
-    // Capture the requested ID before awaiting: stories can advance while a request runs.
-    const id = target.mediaId || snapshot?.id;
-    if (!all && id) {
+    const visible = displayed(target,snapshot);
+    if (visible) return visible;
+    const normalizeCurrent = (item,owner) => normalize(snapshot?.isVideo ? {...item,media_type:2} : item,owner);
+    if (id) {
       let data;
       try { data = await request(`/api/v1/media/${id}/info/`); }
       catch (error) { if (error.status !== 404 && !(error.status >= 500)) throw error; }
@@ -207,7 +215,8 @@ globalThis.__lwlStories = (() => {
       if (item) {
         const owner = item.user?.username || target.username;
         if (target.username && owner?.toLowerCase() !== target.username.toLowerCase()) throw new Error('Instagram returned a different story owner.');
-        return {username: owner, items: [normalize(item, owner)]};
+        try { return {username: owner, items: [normalizeCurrent(item, owner)]}; }
+        catch (error) { if (!recoveryError) throw error; }
       }
     }
     const result = await reel(target);
@@ -218,8 +227,9 @@ globalThis.__lwlStories = (() => {
       if(item.video_url)candidates.push({url:item.video_url});
       return candidates.some(candidate => sameAsset(candidate.url || candidate.src, snapshot.url) || sameAsset(candidate.url || candidate.src, snapshot.poster));
     });
-    if (matches.length !== 1) throw new Error('Could not identify the current story. Open that story directly, then try again.');
-    return {username: result.username, items: [normalize(matches[0], result.username)]};
+    if (matches.length !== 1) throw recoveryError || new Error('Could not identify the current story. Open that story directly, then try again.');
+    try { return {username: result.username, items: [normalizeCurrent(matches[0], result.username)]}; }
+    catch (error) { throw recoveryError || error; }
   }
 
   function visibleMedia() {
@@ -240,6 +250,21 @@ globalThis.__lwlStories = (() => {
     return candidates[0];
   }
 
+  async function recordStoryFailure(mode,stage,details) {
+    if(typeof chrome==='undefined' || !chrome.storage?.local)return;
+    const viewer={};
+    for(const field of ['viewerVideo','sourceKind','hasPoster','playerCandidates','matchedPlayer','hasOwner','currentFound','currentVideoSources']){
+      if(readDiagnostic?.[field]!==undefined)viewer[field]=readDiagnostic[field];
+    }
+    try {
+      await chrome.storage.local.set({lastStoryDiagnostic:{
+        version:chrome.runtime.getManifest().version,time:new Date().toISOString(),
+        kind:details.kind || (stage==='lookup'?'story-resolution':'story-download'),mode,operationStage:stage,...viewer,...details
+      }});
+      return true;
+    } catch {}
+  }
+
   async function download(all) {
     if (busy) return;
     const target = route(), snapshot = visibleMedia();
@@ -247,23 +272,29 @@ globalThis.__lwlStories = (() => {
     busy = true;
     refresh();
     status.textContent = all ? 'Finding stories…' : 'Finding current story…';
+    const mode = all ? 'batch' : 'single';
+    let stage='lookup',saved=0;
     try {
       const result = await resolve(target, snapshot, all);
       let already=0, failed=0;
+      stage='transfer';
       await __lwlBrowserDownloads.download(result.items, {username: result.username}, (done, total,stats) => {
         already=stats?.skipped || 0;
         failed=stats?.unavailable || 0;
+        saved=stats?.saved || 0;
         status.textContent = `${done}/${total} files${already?' · '+already+' already on disk':''}…`;
       }, {continueUnavailable:all});
       const unavailable = (result.unavailable || 0) + failed;
       status.textContent = already===result.items.length && !unavailable ? 'Already saved in today’s date folder.'
         : `${result.items.length-already-failed} saved${already?' · '+already+' already on disk':''}${unavailable?' · '+unavailable+' unavailable':''}.`;
+      if (unavailable && await recordStoryFailure(mode,stage,{
+        code:'files-unavailable',savedFiles:saved,missingMedia:result.unavailable || 0,unavailableTransfers:failed
+      })) status.textContent+=' Open addon Options to copy failure details.';
     } catch (error) {
       status.textContent = error.message;
-      if(typeof chrome!=='undefined' && chrome.storage?.local){
-        const safe={};for(const field of ['viewerVideo','sourceKind','hasPoster','playerCandidates','matchedPlayer','hasOwner','currentFound','currentVideoSources'])if(readDiagnostic?.[field]!==undefined)safe[field]=readDiagnostic[field];
-        try{await chrome.storage.local.set({lastStoryDiagnostic:{version:chrome.runtime.getManifest().version,time:new Date().toISOString(),kind:'story-resolution',...safe,...error.diagnostic}});status.textContent+=' Open addon Options to copy failure details.';}catch{}
-      }
+      const http=error.status || Number(error.message.match(/\bHTTP (\d{3})\b/)?.[1]);
+      const code=http?'http-'+http:error.diagnostic?.loadedVideoRecovery?'buffer-recovery-failed':stage+'-failed';
+      if(await recordStoryFailure(mode,stage,{savedFiles:saved,code,...error.diagnostic})) status.textContent+=' Open addon Options to copy failure details.';
     } finally {
       busy = false;
       refresh();

@@ -97,9 +97,11 @@ def main():
     if lookup_count != 5:
         raise RuntimeError('Expected five post lookup indicators')
     source = replace_once(source, 'const t=e.parentElement.querySelector("video[__igdl_id]"),r=createPostLookup();const i=null==t?void 0:t.getAttribute("__igdl_id");',
-                          'const r=createPostLookup(),i=reelMediaId(e.parentElement);if(!i)return r.finish("stopped","Could not identify this reel.");')
+                          'const r=createPostLookup(),i=reelMediaId(e.parentElement);if(!i){void recordPostFailure("lookup","media-id-missing");return r.finish("stopped","Could not identify this reel.");}')
     source = replace_once(source, 'c||(c=Je.getIgId(null!=a?a:r,!1))',
                           'c||(c=(location.pathname.startsWith("/reel/") && reelMediaId(r)) || Je.getIgId(null!=a?a:r,!1))')
+    source = replace_once(source, '!c)return t.finish("stopped","Could not find post.");',
+                          '!c){void recordPostFailure("lookup","media-id-missing");return t.finish("stopped","Could not find post.");}')
     start = source.index('static getDownloadInfo(')
     end = source.index('static getIdFromReactElement(', start)
     source = source[:start] + '''static async getDownloadInfo(id,index=-1,signal){
@@ -136,7 +138,7 @@ static async loadPostFromShortcode(shortcode,signal){
     const bridgeSignal=signal?AbortSignal.any([signal,windowSignal]):windowSignal;
     const post=await requestPostFromPage(shortcode,bridgeSignal).catch(()=>{signal?.throwIfAborted();});
     signal?.throwIfAborted();
-    if(post?.restricted)throw Object.assign(new Error('Instagram restricted this post lookup. Check your session and access on Instagram.'),{postLookupError:true});
+    if(post?.restricted)throw Object.assign(new Error('Instagram restricted this post lookup. Check your session and access on Instagram.'),{postLookupError:true,code:'access-restricted'});
     if((post?.owner?.username || post?.user?.username) && (post.video_url || post.video_versions?.length || post.video_resources?.length ||
         post.videoDeliveryLegacyFields || post.videoDeliveryResponseFragment ||
         (!post.is_video && (post.display_url || post.display_resources?.length || post.image_versions2?.candidates?.length ||

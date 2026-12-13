@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [4.17.3.7] - 2026-12-13
+
+### Fixed
+
+- Record failed reels and posts and story batches with unavailable files. Options refreshes the latest record and labels reports from earlier add-on versions.
+- Look up the selected story by ID when buffered-video recovery fails.
+
 ## [4.17.3.6] - 2026-12-13
 
 ### Fixed

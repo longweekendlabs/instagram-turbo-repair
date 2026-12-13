@@ -33,6 +33,22 @@ function finishPostLookup(progress, error) {
     : reason?.name === 'TimeoutError' || reason?.carouselSourceError || reason?.postLookupError ? reason.message
     : 'Could not find post.';
   progress.finish('stopped', detail);
+  if (reason?.name !== 'AbortError') {
+    const code = reason?.name === 'TimeoutError' ? 'timeout'
+      : reason?.postLookupError ? reason.code : reason?.carouselSourceError ? 'carousel-media-unavailable' : 'media-not-found';
+    void recordPostFailure('lookup',code);
+  }
+}
+
+async function recordPostFailure(stage,code) {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  const isReel = /^\/reels?\//.test(location.pathname);
+  try {
+    await chrome.storage.local.set({lastPostDiagnostic:{
+      version:chrome.runtime.getManifest().version,time:new Date().toISOString(),
+      kind:isReel?'reel-download':'post-download',stage,code
+    }});
+  } catch {}
 }
 
 function reelMediaId(reel) {
@@ -49,15 +65,15 @@ function reelMediaId(reel) {
 }
 
 async function postResponse(response) {
-  const stop = message => Object.assign(new Error(message), {postLookupError:true});
-  if (response.status === 429) throw stop('Instagram rate-limited this download. Try again later.');
+  const stop = (code,message) => Object.assign(new Error(message), {postLookupError:true,code});
+  if (response.status === 429) throw stop('rate-limited','Instagram rate-limited this download. Try again later.');
   if ([401,403].includes(response.status) || /\/(accounts\/login|challenge|checkpoint)(\/|$)/.test(new URL(response.url || location.href).pathname)) {
-    throw stop('Instagram restricted this post lookup. Check your session and access on Instagram.');
+    throw stop('access-restricted','Instagram restricted this post lookup. Check your session and access on Instagram.');
   }
   if (!response.ok) return;
   const data = await response.json().catch(() => undefined);
   if (data?.challenge || data?.checkpoint_url || /login_required|challenge_required|checkpoint_required|feedback_required/.test(data?.message || '')) {
-    throw stop('Instagram restricted this post lookup. Check your session and access on Instagram.');
+    throw stop('access-restricted','Instagram restricted this post lookup. Check your session and access on Instagram.');
   }
   return data;
 }
@@ -96,6 +112,7 @@ async function savePostItems(items, account, progress) {
   progress.stop = stop;
   if (!items.length) {
     progress.finish('stopped', 'Instagram returned no downloadable files for this post.');
+    void recordPostFailure('lookup','media-not-found');
     return;
   }
   progress.update({phase: 'download', completed: 0, total: items.length});
@@ -106,5 +123,9 @@ async function savePostItems(items, account, progress) {
     progress.finish('complete');
   } catch (error) {
     progress.finish('stopped', error.name === 'AbortError' ? undefined : error.message);
+    if (error.name !== 'AbortError') {
+      const http = error.message.match(/^Instagram refused a media file \(HTTP (\d{3})\)/);
+      void recordPostFailure('transfer',http ? 'http-'+http[1] : error.diagnostic?.kind === 'download-routing' ? 'download-routing' : 'transfer-failed');
+    }
   }
 }

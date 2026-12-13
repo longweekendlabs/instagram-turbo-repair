@@ -10,10 +10,31 @@ document.getElementById('preview').textContent = `${downloadRoot}/${date.getFull
 document.getElementById('version').textContent = typeof chrome !== 'undefined' && chrome.runtime?.getManifest
   ? `Version ${chrome.runtime.getManifest().version}` : 'Local build preview';
 if(typeof chrome!=='undefined' && chrome.storage?.local && document.getElementById('failure-details')){
-  chrome.storage.local.get(['lastBatchDiagnostic','lastStoryDiagnostic']).then(values=>{
-    const lastBatchDiagnostic=[values.lastBatchDiagnostic,values.lastStoryDiagnostic].filter(Boolean).sort((a,b)=>String(b.time || '').localeCompare(String(a.time || '')))[0];
-    if(lastBatchDiagnostic){document.getElementById('failure-details').value=JSON.stringify(lastBatchDiagnostic,null,2);document.getElementById('failure-section').hidden=false;}
-  }).catch(()=>{});
+  const keys=['lastBatchDiagnostic','lastStoryDiagnostic','lastPostDiagnostic'];
+  const details=document.getElementById('failure-details'),section=document.getElementById('failure-section');
+  let revision=0;
+  async function refreshFailureDetails(){
+    const current=++revision;
+    try{
+      const values=await chrome.storage.local.get(keys);
+      if(current!==revision)return;
+      const latest=keys.map(key=>values[key]).filter(Boolean)
+        .sort((a,b)=>String(b.time || '').localeCompare(String(a.time || '')))[0];
+      details.value=latest?JSON.stringify(latest,null,2):'';
+      section.hidden=!latest;
+      const note=document.getElementById('failure-time');
+      if(note && latest){
+        const time=new Date(latest.time);
+        const stamp=Number.isNaN(time.getTime())?'Unknown time':time.toLocaleString();
+        const earlier=latest.version && latest.version!==chrome.runtime.getManifest().version;
+        note.textContent=`${stamp}${earlier?' · Earlier add-on version '+latest.version:''}`;
+      }
+    }catch{}
+  }
+  chrome.storage.onChanged?.addListener((changes,area)=>{
+    if(area==='local' && keys.some(key=>Object.hasOwn(changes,key)))void refreshFailureDetails();
+  });
+  void refreshFailureDetails();
 }
 for (const button of document.querySelectorAll('[data-copy]')) button.addEventListener('click', async () => {
   const field = document.getElementById(button.dataset.copy);

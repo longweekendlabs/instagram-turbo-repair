@@ -186,3 +186,28 @@ test('the reported blob/no-poster/no-player case recovers bytes through the real
   page.element.currentSrc='blob:https://www.instagram.com/reloaded-video';const second=await resolve();
   assert.equal(second.items[0].id,result.items[0].id);assert.equal(captures,2);
 });
+
+test('a failed buffered-video recovery falls back to the exact story ID',async()=>{
+  const calls=[];
+  const target={username:'example',mediaId:'123'};
+  const context=vm.createContext({URL,MessageChannel,setTimeout,clearTimeout,AbortSignal,
+    document:{cookie:''},
+    location:{origin:'https://www.instagram.com',pathname:'/stories/example/123/'},
+    window:{postMessage(message,origin,[port]){
+      port.postMessage(message.type==='lwlCaptureLoadedVideo'?{
+        error:'The video is not fully buffered yet.',diagnostic:{captureMapped:true,captureBuffers:2}
+      }:{current:null});
+      port.close();
+    }},
+    __turboLocalRepair:{headers:()=>({appId:'fixture',wwwClaim:'0'})},
+    fetch:async url=>{
+      calls.push(url);
+      return {url,ok:true,status:200,json:async()=>({items:[item('456'),item('123')]})};
+    }
+  });
+  vm.runInContext(contentSource.replace("if (typeof document !== 'undefined') __lwlStories.start();",''),context);
+  const result=await context.__lwlStories.resolve(target,
+    {url:'blob:https://www.instagram.com/fixture',isVideo:true,fromViewer:true},false);
+  assert.equal(result.items[0].url,'https://scontent.fbcdn.net/123.mp4');
+  assert.deepEqual(calls,['https://www.instagram.com/api/v1/media/123/info/']);
+});
