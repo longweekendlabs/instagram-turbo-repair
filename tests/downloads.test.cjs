@@ -8,7 +8,8 @@ const root = join(__dirname, '..');
 const adapter = readFileSync(join(root, 'extension/js/browser-downloads.js'), 'utf8');
 const worker = readFileSync(join(root, 'extension/js/background.js'), 'utf8');
 
-function harness({interrupt = false, mediaError = false, startError = false,missingFolder=false,wrongName=false,controller,uniquify=false} = {}) {
+function harness({interrupt = false, mediaError = false, startError = false,missingFolder=false,wrongName=false,
+  controller,uniquify=false,blob=new Blob(['fixture'],{type:'image/jpeg'})} = {}) {
   let listener;
   const initiated = [], revoked = [], events = [], states = [];
   let statusCalls = 0;
@@ -42,7 +43,7 @@ function harness({interrupt = false, mediaError = false, startError = false,miss
   }
   const content = vm.createContext({chrome, URL: LocalURL,
     document:{body:{appendChild(){}},createElement(){return {style:{},addEventListener(){},remove(){},click(){initiated.push({url:this.href,filename:this.download});events.push('start');}};}},
-    fetch: async () => ({ok: !mediaError, status: mediaError ? 403 : 200, blob: async () => ({size: 123})}),
+    fetch: async () => ({ok: !mediaError, status: mediaError ? 403 : 200, blob: async () => blob}),
     setTimeout: callback => callback()
   });
   vm.runInContext(adapter, content);
@@ -62,6 +63,15 @@ test('browser queue includes organizer metadata, waits for completion, then rele
   assert.deepEqual(env.events, ['blob', 'start', 'revoke', 'blob', 'start', 'revoke']);
   assert.equal(env.revoked.length, 2);
   assert.equal(progress.at(-1)[0], 2);
+});
+
+test('Organizer uses the media signature for an extensionless response with a generic content type',async()=>{
+  const png = new Blob([Uint8Array.of(0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)],{type:'application/octet-stream'});
+  const env=harness({blob:png});
+  await env.api.download([{...media,url:'https://scontent.example.fbcdn.net/media?name=bogus.mp4'}],
+    {username:'example'},()=>{});
+  assert.equal(env.initiated[0].filename,'example_1000_123.png');
+  assert.match(env.initiated[0].url,/#lwl-instagram\/example\/example_1000_123\.png$/);
 });
 
 test('interrupted downloads stop the queue and release the blob without reporting success', async () => {

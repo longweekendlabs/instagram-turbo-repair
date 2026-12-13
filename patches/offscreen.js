@@ -1,7 +1,7 @@
 /* Own-origin blobs keep the generic Instagram organizer rule out of automatic downloads. */
 const jobs=new Map();
 const mediaCache=new LWLMediaCache();
-async function fetchMedia(token,url,key){
+async function fetchMedia(token,url,key,inferExtension){
   const controller=new AbortController(),job={controller};jobs.set(token,job);
   try{
     const host=new URL(url);
@@ -12,12 +12,13 @@ async function fetchMedia(token,url,key){
       const response=await fetch(url,{credentials:'omit',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(120000)])});
       if(!response.ok)throw new Error(`Instagram refused a media file (HTTP ${response.status}).`);
       blob=await response.blob();
-      if(blob.size)await mediaCache.put(key,blob).catch(()=>{});
     }
-    controller.signal.throwIfAborted();
     if(!blob.size)throw new Error('Instagram returned an empty media file.');
+    const extension=inferExtension?await lwlMediaFile.fromBlob(blob):undefined;
+    if(!cacheHit)await mediaCache.put(key,blob).catch(()=>{});
+    controller.signal.throwIfAborted();
     job.url=URL.createObjectURL(blob);
-    const result=await chrome.runtime.sendMessage({type:'lwlManagedReady',token,url:job.url,cacheHit});
+    const result=await chrome.runtime.sendMessage({type:'lwlManagedReady',token,url:job.url,cacheHit,extension});
     if(!result?.ok)release(token);
   }catch(error){
     if(!controller.signal.aborted)await chrome.runtime.sendMessage({type:'lwlManagedFailed',token,error:
@@ -43,7 +44,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       return await chrome.runtime.sendMessage({type:'lwlManagedReady',token:message.token,url:job.url,cacheHit:false});
     })().then(respond,error=>{release(message.token);respond({ok:false,error:error.message});});return true;
   }
-  if(message.type==='start'){void fetchMedia(message.token,message.url,message.key);respond({ok:true});}
+  if(message.type==='start'){void fetchMedia(message.token,message.url,message.key,message.inferExtension);respond({ok:true});}
   if(message.type==='release'){release(message.token);respond({ok:true});}
   if(message.type==='clear'){mediaCache.clear().then(()=>respond({ok:true}),()=>respond({ok:false,error:'Could not clear the media cache.'}));return true;}
 });

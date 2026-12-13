@@ -249,11 +249,11 @@ static async loadPostFromShortcode(shortcode,signal,lookup){
     scanner = (ROOT / 'patches/post-scanner.js').read_text()
     inject_path.write_text(inject[:start] + scanner + inject[end:])
     shutil.copy2(ROOT / 'patches/bulk-api.js', OUTPUT / 'js/local-bulk-api.js')
-    shutil.copy2(ROOT / 'patches/browser-downloads.js', OUTPUT / 'js/browser-downloads.js')
+    media_file = (ROOT / 'patches/media-file.js').read_text() + '\n'
+    for name in ['browser-downloads.js', 'background.js', 'offscreen.js']:
+        (OUTPUT / 'js' / name).write_text(media_file + (ROOT / 'patches' / name).read_text())
     shutil.copy2(ROOT / 'patches/bulk-progress.js', OUTPUT / 'js/bulk-progress.js')
     shutil.copy2(ROOT / 'patches/bulk-progress.css', OUTPUT / 'css/bulk-progress.css')
-    shutil.copy2(ROOT / 'patches/background.js', OUTPUT / 'js/background.js')
-    shutil.copy2(ROOT / 'patches/offscreen.js', OUTPUT / 'js/offscreen.js')
     shutil.copy2(ROOT / 'patches/media-cache.js', OUTPUT / 'js/media-cache.js')
     shutil.copy2(ROOT / 'patches/offscreen.html', OUTPUT / 'offscreen.html')
     shutil.copy2(ROOT / 'patches/lwl-notifications.css', OUTPUT / 'css/lwl-notifications.css')

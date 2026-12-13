@@ -165,7 +165,9 @@ async function savePostItems(items, account, progress) {
     progress.finish('stopped', error.name === 'AbortError' ? undefined : error.message);
     if (error.name !== 'AbortError') {
       const http = error.message.match(/^Instagram refused a media file \(HTTP (\d{3})\)/);
-      void recordPostFailure('transfer',http ? 'http-'+http[1] : error.diagnostic?.kind === 'download-routing' ? 'download-routing' : 'transfer-failed');
+      const code=error.message==='Instagram returned an unsupported media type.'?'unsupported-media-type'
+        : error.diagnostic?.kind==='download-routing'?'download-routing':'transfer-failed';
+      void recordPostFailure('transfer',http ? 'http-'+http[1] : code);
     }
   }
 }

@@ -1,16 +1,16 @@
 /* Download through the browser so RegExp Download Organizer can apply its rules. */
 globalThis.__lwlBrowserDownloads = (() => {
-  function fileName(media) {
-    const url = new URL(media.url);
-    const extension = url.pathname.match(/\.([a-z0-9]+)$/i)?.[1];
-    if (!extension || !/^(jpg|jpeg|png|webp|mp4|mov)$/i.test(extension)) {
-      throw new Error('Unsupported media filename. No file was saved.');
-    }
+  function fileStem(media) {
     let id = String(media.id || media.pk || '');
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error('Instagram returned an invalid media ID.');
     if(!/^[a-zA-Z0-9._]{1,30}$/.test(media.username || ''))throw new Error('Invalid media owner.');
     if(!id.includes('_') && /^\d+$/.test(String(media.owner_id || '')))id+='_'+media.owner_id;
-    return `${media.username}_${media.taken_at || 0}_${id}.${extension.toLowerCase()}`;
+    return `${media.username}_${media.taken_at || 0}_${id}`;
+  }
+
+  function fileName(media) {
+    const suffix = lwlMediaFile.fromURL(media.url);
+    return suffix ? fileStem(media)+'.'+suffix : undefined;
   }
 
   async function message(payload) {
@@ -31,10 +31,13 @@ globalThis.__lwlBrowserDownloads = (() => {
     }
     async function one(media){
       signal?.throwIfAborted();
-      const name=fileName(media);let url,token;
+      const stem=fileStem(media),suffix=lwlMediaFile.fromURL(media.url);
+      let name=suffix?stem+'.'+suffix:undefined,url,token;
       try{
         if(mode==='builtin'){
-          const result=await message({type:media.blob?'lwlLocalDownload':'lwlManagedDownload',url:media.url,profile:account.username,name,batch,profileFolder:!!options.requireProfileFolder,size:media.blob?.size});
+          if(!name && media.blob)name=stem+'.'+await lwlMediaFile.fromBlob(media.blob);
+          const result=await message({type:media.blob?'lwlLocalDownload':'lwlManagedDownload',url:media.url,profile:account.username,
+            name:name || stem,inferExtension:!name,batch,profileFolder:!!options.requireProfileFolder,size:media.blob?.size});
           if(result.skipped){completed++;skipped++;await report();return false;}
           token=result.token;
           if(media.blob){
@@ -50,6 +53,7 @@ globalThis.__lwlBrowserDownloads = (() => {
           if(response && !response.ok)throw new Error(`Instagram refused a media file (HTTP ${response.status}). ${saved} files saved.`);
           const blob=media.blob || await response.blob();
           if(!blob.size)throw new Error('Instagram returned an empty media file.');
+          name ||= stem+'.'+await lwlMediaFile.fromBlob(blob);
           url=URL.createObjectURL(blob);
           const tagged=`${url}#lwl-instagram/${account.username}/${name}`;
           ({token}=await message({type:'lwlDownload',url:tagged,filename:`${account.username}/${name}`}));
@@ -61,14 +65,18 @@ globalThis.__lwlBrowserDownloads = (() => {
         while(true){
           signal?.throwIfAborted();
           const status=await message({type:'lwlDownloadStatus',token});
-          if(status.state==='complete'){finalPath=status.filename;fromCache=!!status.cacheHit;token=undefined;break;}
+          if(status.state==='skipped'){token=undefined;completed++;skipped++;await report();return false;}
+          if(status.state==='complete'){
+            if(!name && lwlMediaFile.isExtension(status.extension))name=stem+'.'+status.extension;
+            finalPath=status.filename;fromCache=!!status.cacheHit;token=undefined;break;
+          }
           if(status.state==='interrupted')throw new Error(`Browser download stopped (${status.error || 'interrupted'}). ${saved} files saved.`);
           await new Promise(resolve=>setTimeout(resolve,mode==='builtin'?100:1000));
         }
         completed++;saved++;if(fromCache)cacheHits++;await report();
         const parts=String(finalPath || '').replace(/\\/g,'/').split('/'),actualName=parts.at(-1) || '';
-        const dot=name.lastIndexOf('.'),stem=name.slice(0,dot),extension=name.slice(dot);
-        const nameOK=actualName===name || (actualName.startsWith(stem+' (') && /^ \(\d+\)$/.test(actualName.slice(stem.length,-extension.length)) && actualName.endsWith(extension));
+        const extension=name?.slice(stem.length);
+        const nameOK=!!name && (actualName===name || (actualName.startsWith(stem+' (') && /^ \(\d+\)$/.test(actualName.slice(stem.length,-extension.length)) && actualName.endsWith(extension)));
         const folderOK=parts.at(-2)===account.username;
         if(!nameOK || (options.requireProfileFolder && !folderOK)){
           throw Object.assign(new Error(`The saved filename or profile folder did not match the requested destination. Stopped after ${saved} saved file. Open Options to copy the failure details.`),
@@ -84,7 +92,7 @@ globalThis.__lwlBrowserDownloads = (() => {
       try{return await one(media);}
       catch(error){
         signal?.throwIfAborted();
-        const missing = /^Instagram refused a media file \(HTTP (404|410)\)\.|^Instagram returned an empty media file\.|^Unsupported media filename\./.test(error.message);
+        const missing = /^Instagram refused a media file \(HTTP (404|410)\)\.|^Instagram returned (an empty media file|an unsupported media type)\./.test(error.message);
         if(!options.continueUnavailable || !missing)throw error;
         unavailable++;
         completed++;

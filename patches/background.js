@@ -62,13 +62,33 @@ function automaticPath(profile,name,date=new Date(),profileFolder=true){
   const root=globalThis.__lwlPrivateConfig?.downloadRoot || 'Instagram';
   return `${root}/${year}, ${month}/${day} - IG/${profileFolder?profile+'/':''}${name}`;
 }
+async function savedDownloadExists(expected){
+  const key=savedPrefix+expected,saved=(await chrome.storage.local.get(key))[key];
+  if(!saved)return false;
+  const item=(await chrome.downloads.search({id:saved.id}))[0];
+  if(item?.state==='complete' && item.exists===true && matchesDestination(item.filename,expected))return true;
+  await chrome.storage.local.remove(key);
+  return false;
+}
 async function managedResult(message,sender){
   if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL('offscreen.html'))throw new Error('Invalid download worker.');
   const key=requestPrefix+message.token,value=(await chrome.storage.session.get(key))[key];
   if(!value?.managed){await releaseManaged(message.token);return {ok:false};}
   if(message.type==='lwlManagedFailed'){await chrome.storage.session.set({[key]:{...value,error:message.error}});return {ok:true};}
   if(!message.url?.startsWith('blob:'+chrome.runtime.getURL('')))throw new Error('Invalid local media URL.');
-  const expected=automaticPath(value.profile,value.name,new Date(),value.profileFolder),updated={...value,targetURL:message.url,expected,cacheHit:!!message.cacheHit};
+  const extension=value.inferExtension?message.extension:undefined;
+  if(value.inferExtension && !lwlMediaFile.isExtension(extension))throw new Error('Invalid media extension.');
+  const name=extension?value.name+'.'+extension:value.name;
+  const expected=automaticPath(value.profile,name,new Date(),value.profileFolder);
+  if(extension){
+    const skipped=await savedDownloadExists(expected);
+    if(!(await chrome.storage.session.get(key))[key])return {ok:false};
+    if(skipped){
+      await chrome.storage.session.set({[key]:{...value,skipped:true}});
+      return {ok:false}; // The offscreen document can release the unused blob immediately.
+    }
+  }
+  const updated={...value,targetURL:message.url,expected,extension,cacheHit:!!message.cacheHit};
   await chrome.storage.session.set({[key]:updated,[targetPrefix+message.url]:{filename:expected}});
   registerFilename(message.url);
   let id;
@@ -133,19 +153,17 @@ async function handle(message,sender){
     const local=message.type==='lwlLocalDownload';
     if(local && (!Number.isInteger(message.size) || message.size<1 || message.size>128*1024*1024))throw new Error('Invalid loaded video size.');
     const {profile,name}=message,url=new URL(message.url);
-    if(!/^[a-zA-Z0-9._]{1,30}$/.test(profile || '') || ['.','..'].includes(profile) || !/^[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp|mp4|mov)$/.test(name || '') ||
+    const inferExtension=!local && message.inferExtension===true;
+    const validName=/^[a-zA-Z0-9._-]+$/.test(name || '') && !['.','..'].includes(name) &&
+      (inferExtension || lwlMediaFile.isExtension(name.slice(name.lastIndexOf('.')+1)) && name.includes('.'));
+    if(!/^[a-zA-Z0-9._]{1,30}$/.test(profile || '') || ['.','..'].includes(profile) || !validName ||
       url.protocol!=='https:' || !['cdninstagram.com','cdninstagram.net','fbcdn.net','instagram.com'].some(domain=>url.hostname===domain || url.hostname.endsWith('.'+domain)) || !Number.isInteger(sender.tab?.id))throw new Error('Invalid Instagram media request.');
     if(message.batch && (await chrome.storage.session.get(batchPrefix+message.batch))[batchPrefix+message.batch]?.tabId!==sender.tab.id)throw new Error('Invalid batch.');
-    const expected=automaticPath(profile,name,new Date(),message.profileFolder===true),savedKey=savedPrefix+expected,saved=(await chrome.storage.local.get(savedKey))[savedKey];
-    if(saved){
-      const item=(await chrome.downloads.search({id:saved.id}))[0];
-      if(item?.state==='complete' && item.exists===true && matchesDestination(item.filename,expected))return {ok:true,skipped:true};
-      await chrome.storage.local.remove(savedKey);
-    }
+    if(!inferExtension && await savedDownloadExists(automaticPath(profile,name,new Date(),message.profileFolder===true)))return {ok:true,skipped:true};
     await ensureOffscreen();
     const token=crypto.randomUUID(),key=requestPrefix+token;
-    await chrome.storage.session.set({[key]:{tabId:sender.tab.id,managed:true,local,profile,name,profileFolder:message.profileFolder===true,batch:message.batch,started:new Date().toISOString()}});
-    try{const result=await chrome.runtime.sendMessage({target:'lwl-offscreen',type:local?'localStart':'start',size:message.size,token,url:url.href,key:profile+'/'+name});if(!result?.ok)throw new Error('Could not start the download worker.');}
+    await chrome.storage.session.set({[key]:{tabId:sender.tab.id,managed:true,local,profile,name,inferExtension,profileFolder:message.profileFolder===true,batch:message.batch,started:new Date().toISOString()}});
+    try{const result=await chrome.runtime.sendMessage({target:'lwl-offscreen',type:local?'localStart':'start',size:message.size,token,url:url.href,key:profile+'/'+name,inferExtension});if(!result?.ok)throw new Error('Could not start the download worker.');}
     catch(error){await chrome.storage.session.remove(key);throw error;}
     return {ok:true,token};
   }
@@ -165,6 +183,7 @@ async function handle(message,sender){
     return {ok:true};
   }
   if(value.error){await removeRecord(key,value);await releaseManaged(message.token);throw new Error(value.error);}
+  if(value.skipped){await removeRecord(key,value);return {ok:true,state:'skipped'};}
   if(!item){
     if(Date.now()-Date.parse(value.started)>(value.managed?150000:30000))throw new Error(value.managed?'The media download timed out.':'The browser did not start the download. Check whether it is asking to allow multiple downloads.');
     return {ok:true,state:'pending'};
@@ -174,7 +193,7 @@ async function handle(message,sender){
     await removeRecord(key,value);if(value.managed)await releaseManaged(message.token);
   }
   else if(value.id===undefined)await chrome.storage.session.set({[key]:{...value,id:item.id}});
-  return {ok:true,state:item.state,error:item.error,filename:item.filename,cacheHit:!!value.cacheHit};
+  return {ok:true,state:item.state,error:item.error,filename:item.filename,cacheHit:!!value.cacheHit,extension:value.extension};
 }
 // Deliberately no filename listener at worker startup or while idle. It exists
 // only from an owned download's registration until its filename callback answers.

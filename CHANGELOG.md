@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [4.17.4.4] - 2026-12-13
+
+### Fixed
+
+- Save carousel slides and other media served without a usable filename suffix. Get the suffix from the media response and reject unsupported types.
+
 ## [4.17.4.3] - 2026-12-13
 
 ### Fixed

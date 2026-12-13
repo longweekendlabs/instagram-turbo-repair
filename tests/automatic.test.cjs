@@ -16,7 +16,7 @@ function organizer(rules=[{enabled:true,url:'instagram',pattern:'Instagram/${dat
   vm.runInContext(source,vm.createContext({chrome,moment:momentContext.moment,console:{log(){},warn(){},error(){},debug(){}}}));
   return item=>new Promise(resolve=>handler(item,resolve));
 }
-async function harness({fetchStatus=200,waitForAbort=false,override=false,holdDownload=false}={}){
+async function harness({fetchStatus=200,waitForAbort=false,override=false,holdDownload=false,contentType='image/jpeg'}={}){
   let workerListener,offscreenListener,filenameListener,lastFilenameListener,tabRemoved;const listenerEvents=[];
   const session={},local={},saved=[],revoked=[],fetches=[],cancelled=[],suggestions=[],ui=[],blobs=[];
   const control={override,fetchStatus};
@@ -51,7 +51,7 @@ async function harness({fetchStatus=200,waitForAbort=false,override=false,holdDo
     fetches.push({url,options});
     if(waitForAbort)return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>{fetchAborted=true;reject(Object.assign(new Error('Stopped'),{name:'AbortError'}));},{once:true}));
     const status=typeof control.fetchStatus==='function'?control.fetchStatus(url):control.fetchStatus;
-    return {ok:status===200,status,blob:async()=>new Blob(['x'.repeat(100)],{type:'image/jpeg'})};
+    return {ok:status===200,status,blob:async()=>new Blob(['x'.repeat(100)],{type:contentType})};
   }});
   vm.runInContext(readFileSync(join(root,'extension/js/media-cache.js'),'utf8'),offscreenContext);
   vm.runInContext(readFileSync(join(root,'extension/js/offscreen.js'),'utf8'),offscreenContext);
@@ -80,6 +80,25 @@ test('automatic routing is enabled with no saved setting and ignores the existin
   assert.equal(env.revoked.length,2);
   assert.deepEqual(env.session,{});
   assert.deepEqual(env.ui,[false,true]);
+});
+test('automatic downloads infer a file extension from an extensionless CDN response',async()=>{
+  const env=await harness();
+  const slide={...media,url:'https://scontent.example.cdninstagram.com/download/asset?format=mp4&sig=fixture'};
+  await env.api.download([slide],{username:'example'},()=>{});
+  assert.equal(env.saved[0].filename,'/Downloads/Instagram/2026, November/2026.11.04 - IG/example_1000_123_456.jpg');
+  let latest;
+  await env.api.download([slide],{username:'example'},(_done,_total,stats)=>{latest=stats;});
+  assert.equal(latest.skipped,1);
+  assert.equal(env.fetches.length,1);
+  assert.equal(env.saved.length,1);
+  assert.deepEqual(env.session,{});
+});
+test('an extensionless HTML response is rejected without creating a download',async()=>{
+  const env=await harness({contentType:'text/html'});
+  const slide={...media,url:'https://scontent.example.cdninstagram.com/download/asset'};
+  await assert.rejects(()=>env.api.download([slide],{username:'example'},()=>{}),/unsupported media type/);
+  assert.equal(env.saved.length,0);
+  assert.deepEqual(env.session,{});
 });
 test('automatic media HTTP failures stop without creating a browser download',async()=>{
   const env=await harness({fetchStatus:403});
