@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [4.17.4.3] - 2026-12-13
+
+### Fixed
+
+- Use the post permalink when Instagram’s player supplies a different ID.
+- Recover video from the matching rendered post when Instagram’s metadata lookup comes back empty.
+- Include the lookup stages and HTTP status codes in post failure reports.
+
 ## [4.17.3.7] - 2026-12-13
 
 ### Fixed

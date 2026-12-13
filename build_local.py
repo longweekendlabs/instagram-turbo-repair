@@ -71,14 +71,20 @@ def main():
 
     def share_post_banner(match):
         progress = match['progress']
+        context = {'a': ('n||e', True), 'c': ('r', False), 'l': ('t||e', False),
+                   'u': ('e', True), 'i': ('e.parentElement', False)}
         body = re.sub(
             r'return [^;]*?void s\.createAndAdd\((.*?),"warn"\)',
             lambda warning: f'return {progress}.finish("stopped",{warning[1]})',
             match['body']
         )
-        body = re.sub(r'Xe\.getDownloadInfo\((\w+)(?:,(\w+))?\)',
-                      lambda call: f'lookupPost({progress},signal=>Xe.getDownloadInfo({call[1]},{call[2] or "-1"},signal))',
-                      body)
+        call = re.search(r'try\{const e=yield Xe\.getDownloadInfo\((\w+)(?:,(\w+))?\)', body)
+        if not call:
+            raise RuntimeError('Expected one post lookup in the banner')
+        root, carousel = context[call[1]]
+        body = (body[:call.start()] + f'const postRoot={root};try{{const e=yield lookupPost({progress},'
+                f'signal=>Xe.getDownloadInfo({call[1]},{call[2] or "-1"},signal,postRoot,{str(carousel).lower()}))'
+                + body[call.end():])
         body = body.replace(f'catch(e){{return {progress}.finish("stopped",e?.carouselSourceError?e.message:"Could not find post.")}}',
                             f'catch(e){{return finishPostLookup({progress},e)}}')
         handoff = re.sub(
@@ -97,42 +103,71 @@ def main():
     if lookup_count != 5:
         raise RuntimeError('Expected five post lookup indicators')
     source = replace_once(source, 'const t=e.parentElement.querySelector("video[__igdl_id]"),r=createPostLookup();const i=null==t?void 0:t.getAttribute("__igdl_id");',
-                          'const r=createPostLookup(),i=reelMediaId(e.parentElement);if(!i){void recordPostFailure("lookup","media-id-missing");return r.finish("stopped","Could not identify this reel.");}')
-    source = replace_once(source, 'c||(c=Je.getIgId(null!=a?a:r,!1))',
-                          'c||(c=(location.pathname.startsWith("/reel/") && reelMediaId(r)) || Je.getIgId(null!=a?a:r,!1))')
-    source = replace_once(source, '!c)return t.finish("stopped","Could not find post.");',
-                          '!c){void recordPostFailure("lookup","media-id-missing");return t.finish("stopped","Could not find post.");}')
+                          'const r=createPostLookup(),i=reelMediaId(e.parentElement);')
+    source = replace_once(source, 'if(c||(c=Je.getIgId(null!=a?a:r,!1)),!c)return t.finish("stopped","Could not find post.");',
+                          'c ||= Je.getIgId(a || r,!1);')
+    source = replace_once(source, 'if(a||(a=Je.getIgId(e)),!a)return t.finish("stopped","Could not find post.");',
+                          'a ||= Je.getIgId(e);')
+    source = replace_once(source, 'if(l||(l=Je.getIgId(null!=t?t:e,!1)),!l)return r.finish("stopped","Could not find post.");',
+                          'l ||= Je.getIgId(t || e,!1);')
     start = source.index('static getDownloadInfo(')
     end = source.index('static getIdFromReactElement(', start)
-    source = source[:start] + '''static async getDownloadInfo(id,index=-1,signal){
-  if (!/^\\d+$/.test(id || '')) throw new Error('Invalid Instagram media ID.');
-  const {appId,wwwClaim}=__turboLocalRepair.headers();
-  const item=await Je.fetchMediaItem(id,appId,wwwClaim,signal);
-  let items, parseError;
-  if(item)try{items=Je.getAllDownloadableMediaItems(item);}catch(error){parseError=error;}
-  if(!items?.length){
-    const post=await Ve.loadPostFromId(id,signal);
-    if(!post)throw parseError || new Error('Could not find post.');
-    items=Ve.getAllDownloadableMediaItems(post);
-  }
-  const username=items[0]?.username;
-  if(items.length>=2 && index>=0)items=items[index]?[items[index]]:[];
-  if(!items.length)throw new Error('Could not find post media.');
-  return {items,username};
+    source = source[:start] + '''static async getDownloadInfo(taggedId,index=-1,signal,root,carouselExpected=false){
+  const {id,source}=identifyPost(root,taggedId),lookup={idSource:source};
+  try{
+    if (!/^\\d+$/.test(id || '')) throw Object.assign(new Error('Could not identify this post.'),{postLookupError:true,code:'media-id-missing'});
+    const shortcode=Xe.getShortcodeFromId(id),{appId,wwwClaim}=__turboLocalRepair.headers();
+    const item=await Je.fetchMediaItem(id,shortcode,appId,wwwClaim,signal,lookup);
+    let items,parseError,rendered;
+    const scope=root?.closest('article') || root;
+    if(item)try{items=Ve.getAllDownloadableMediaItems(item);}catch(error){parseError=error;lookup.mediaInfo='incomplete';}
+    if(!items?.length){
+      rendered=await requestRenderedPost(scope,id,shortcode,carouselExpected,signal);
+      lookup.renderedMedia=rendered?.buffered?'buffered-only':rendered?'matched':'unavailable';
+      if(rendered && !rendered.buffered)items=Je.getAllDownloadableMediaItems(rendered);
+    }
+    if(!items?.length){
+      try{
+        const post=await Ve.loadPostFromId(id,signal,lookup);
+        if(post && postMatches(post,id,shortcode))items=Ve.getAllDownloadableMediaItems(post);
+      }catch(error){
+        signal?.throwIfAborted();
+        if(error.postLookupError)throw error;
+        parseError ||= error;
+      }
+    }
+    if(!items?.length && rendered?.buffered){
+      const captured=await requestRenderedPost(scope,id,shortcode,carouselExpected,signal,true);
+      lookup.bufferedMedia=captured?.blob?.size?'captured':'unavailable';
+      if(captured?.blob?.size){
+        const {username,taken_at,blob}=captured;
+        items=[{id,pk:id,username,taken_at,url:location.origin+'/lwl-loaded-video.mp4',blob}];
+      }
+    }
+    if(!items?.length)throw parseError || new Error('Could not find post.');
+    const username=items[0]?.username;
+    if(items.length>=2 && index>=0)items=items[index]?[items[index]]:[];
+    if(!items.length)throw new Error('Could not find post media.');
+    return {items,username};
+  }catch(error){throw Object.assign(error,{lookup});}
 }''' + source[end:]
     start = source.index('static fetchMediaItem(')
     end = source.index('static getBestMediaUrl(', start)
-    source = source[:start] + '''static async fetchMediaItem(id,appId,wwwClaim,signal){
+    source = source[:start] + '''static async fetchMediaItem(id,shortcode,appId,wwwClaim,signal,lookup){
   const response=await fetch('https://www.instagram.com/api/v1/media/'+id+'/info/',{
     signal,headers:{'x-ig-app-id':appId,'x-ig-www-claim':wwwClaim || '0'}
   }).catch(()=>{signal?.throwIfAborted();});
+  lookup.mediaInfoHTTP=response?.status || 0;
   const data=response && await postResponse(response);
-  return data?.items?.find(item=>String(item?.id || item?.pk || '').split('_')[0]===String(id));
+  const items=Array.isArray(data?.items)?data.items:[];
+  const item=items.find(item=>postMatches(item,id,shortcode));
+  lookup.mediaInfo=item?'matched':items.length?'different-id':'empty';
+  return item;
 }''' + source[end:]
     start = source.index('static loadPostFromId(')
     end = source.index('static loadPostFromShortcodeFallback(', start)
-    source = source[:start] + '''static loadPostFromId(id,signal){return this.loadPostFromShortcode(Xe.getShortcodeFromId(id),signal)}
-static async loadPostFromShortcode(shortcode,signal){
+    source = source[:start] + '''static loadPostFromId(id,signal,lookup){return this.loadPostFromShortcode(Xe.getShortcodeFromId(id),signal,lookup)}
+static async loadPostFromShortcode(shortcode,signal,lookup){
   if(sessionStorage.getItem("__ig_has_require")){
     const windowSignal=AbortSignal.timeout(5000);
     const bridgeSignal=signal?AbortSignal.any([signal,windowSignal]):windowSignal;
@@ -142,18 +177,23 @@ static async loadPostFromShortcode(shortcode,signal){
     if((post?.owner?.username || post?.user?.username) && (post.video_url || post.video_versions?.length || post.video_resources?.length ||
         post.videoDeliveryLegacyFields || post.videoDeliveryResponseFragment ||
         (!post.is_video && (post.display_url || post.display_resources?.length || post.image_versions2?.candidates?.length ||
-          post.edge_sidecar_to_children || post.carousel_media?.length))))return post;
+          post.edge_sidecar_to_children || post.carousel_media?.length)))){
+      lookup.pageQuery='matched';
+      return post;
+    }
+    lookup.pageQuery='unavailable';
   }
-  return Ge.loadPostFromShortcodeFallback(shortcode,signal);
+  return Ge.loadPostFromShortcodeFallback(shortcode,signal,lookup);
 }''' + source[end:]
-    source = replace_once(source, 'static loadPostFromShortcodeFallback(e)', 'static loadPostFromShortcodeFallback(e,signal)')
+    source = replace_once(source, 'static loadPostFromShortcodeFallback(e)', 'static loadPostFromShortcodeFallback(e,signal,lookup)')
     source = replace_once(source, '&variables={"shortcode":"${e}"}`)', '&variables={"shortcode":"${e}"}`,{signal})')
-    source = replace_once(source, 'return(yield t.json()).data.shortcode_media', 'return (yield postResponse(t))?.data?.shortcode_media')
+    source = replace_once(source, 'return(yield t.json()).data.shortcode_media',
+                          'lookup.graphHTTP=t.status;const data=(yield postResponse(t))?.data;return data?.shortcode_media || data?.xdt_shortcode_media')
     start = source.index('static getAllDownloadableMediaItems(', source.index('static loadPostFromShortcodeFallback('))
     end = source.index('static getOwnerUsername(', start)
     source = source[:start] + '''static getAllDownloadableMediaItems(post){
   const carousel=post.edge_sidecar_to_children?.edges;
-  return Je.getAllDownloadableMediaItems({...post,user:post.owner || post.user,taken_at:post.taken_at_timestamp || post.taken_at,
+  return Je.getAllDownloadableMediaItems({...post,user:post.owner?.username ? post.owner : post.user,taken_at:post.taken_at_timestamp || post.taken_at,
     carousel_media:carousel?.map(({node})=>node) || post.carousel_media});
 }''' + source[end:]
     # Replace only the legacy story controller. The independent controller below follows SPA
@@ -219,6 +259,7 @@ static async loadPostFromShortcode(shortcode,signal){
     shutil.copy2(ROOT / 'patches/lwl-notifications.css', OUTPUT / 'css/lwl-notifications.css')
     shutil.copy2(ROOT / 'patches/stories.js', OUTPUT / 'js/stories.js')
     shutil.copy2(ROOT / 'patches/story-page.js', OUTPUT / 'js/story-page.js')
+    shutil.copy2(ROOT / 'patches/post-page.js', OUTPUT / 'js/post-page.js')
     shutil.copy2(ROOT / 'patches/loaded-video.js', OUTPUT / 'js/loaded-video.js')
     shutil.copy2(ROOT / 'patches/profile-page.js', OUTPUT / 'js/profile-page.js')
     shutil.copy2(ROOT / 'patches/stories.css', OUTPUT / 'css/stories.css')
@@ -255,6 +296,7 @@ static async loadPostFromShortcode(shortcode,signal){
     manifest['content_scripts'][0]['css'].append('css/lwl-notifications.css')
     main_world = next(entry for entry in manifest['content_scripts'] if entry.get('world') == 'MAIN')
     main_world['js'].insert(0,'js/story-page.js')
+    main_world['js'].insert(1,'js/post-page.js')
     main_world['js'].insert(0,'js/loaded-video.js')
     main_world['js'].insert(0,'js/profile-page.js')
     (OUTPUT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

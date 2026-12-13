@@ -228,6 +228,6 @@ globalThis.__lwlStoryPage = (() => {
       return Reflect.apply(originalOpen,this,[method,url,...rest]);
     };
   }
-  return {clean,collect,read,start};
+  return {clean,playback,collect,read,start};
 })();
 __lwlStoryPage.start();

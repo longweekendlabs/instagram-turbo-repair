@@ -36,19 +36,58 @@ function finishPostLookup(progress, error) {
   if (reason?.name !== 'AbortError') {
     const code = reason?.name === 'TimeoutError' ? 'timeout'
       : reason?.postLookupError ? reason.code : reason?.carouselSourceError ? 'carousel-media-unavailable' : 'media-not-found';
-    void recordPostFailure('lookup',code);
+    void recordPostFailure('lookup',code,reason?.lookup);
   }
 }
 
-async function recordPostFailure(stage,code) {
+async function recordPostFailure(stage,code,lookup) {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
   const isReel = /^\/reels?\//.test(location.pathname);
   try {
     await chrome.storage.local.set({lastPostDiagnostic:{
       version:chrome.runtime.getManifest().version,time:new Date().toISOString(),
-      kind:isReel?'reel-download':'post-download',stage,code
+      kind:isReel?'reel-download':'post-download',stage,code,...(lookup && {lookup})
     }});
   } catch {}
+}
+
+function postShortcode(path) {
+  return path?.match(/^\/(?:p|reels?|tv)\/([A-Za-z0-9_-]{1,28})\/?(?:[?#].*)?$/)?.[1];
+}
+
+function identifyPost(root, taggedId) {
+  const shortcode = postShortcode(root?.closest('a[href]')?.getAttribute('href'));
+  if (shortcode) return {id:Xe.getIdFromShortcode(shortcode),source:'link'};
+  const article=root?.closest('article');
+  if (root?.closest('[role="dialog"]') || (article && document.querySelectorAll('article').length === 1)) {
+    const code=postShortcode(location.pathname);
+    if (code) return {id:Xe.getIdFromShortcode(code),source:'permalink'};
+  }
+  const links=new Set([...(root?.querySelectorAll('a[href]') || [])]
+    .map(anchor=>postShortcode(anchor.getAttribute('href'))).filter(Boolean));
+  if (links.size === 1) return {id:Xe.getIdFromShortcode([...links][0]),source:'link'};
+  return {id:String(taggedId || '').split('_')[0],source:'player-tag'};
+}
+
+function postMatches(item,id,shortcode) {
+  return [item?.pk,item?.id,item?.media_id].some(value=>String(value || '').split('_')[0]===id) ||
+    (shortcode && [item?.code,item?.shortcode].includes(shortcode));
+}
+
+async function requestRenderedPost(root,id,shortcode,carouselExpected,signal,allowBuffered=false) {
+  if (!root?.isConnected) return;
+  const marker=crypto.randomUUID();
+  const attr='data-lwl-post-lookup';
+  root.setAttribute(attr,marker);
+  try {
+    const timeout=AbortSignal.timeout(allowBuffered?22000:1200);
+    return await requestPostFromPage({type:'lwlReadRenderedPost',marker,id,shortcode,carouselExpected,allowBuffered,pathname:location.pathname},
+      signal ? AbortSignal.any([signal,timeout]) : timeout);
+  } catch {
+    signal?.throwIfAborted();
+  } finally {
+    if (root.getAttribute(attr)===marker) root.removeAttribute(attr);
+  }
 }
 
 function reelMediaId(reel) {
@@ -78,7 +117,7 @@ async function postResponse(response) {
   return data;
 }
 
-function requestPostFromPage(shortcode, signal) {
+function requestPostFromPage(request, signal) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const channel = new MessageChannel();
@@ -96,7 +135,8 @@ function requestPostFromPage(shortcode, signal) {
       resolve(event.data);
     };
     try {
-      window.postMessage({procedure: 'loadPostFromShortcode', shortcode}, 'https://www.instagram.com', [channel.port2]);
+      const payload=typeof request==='string'?{procedure:'loadPostFromShortcode',shortcode:request}:request;
+      window.postMessage(payload, 'https://www.instagram.com', [channel.port2]);
     } catch (error) {
       cleanup();
       channel.port2.close();

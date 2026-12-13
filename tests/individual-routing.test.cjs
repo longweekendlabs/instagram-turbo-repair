@@ -140,7 +140,8 @@ test('deployed post lookup can use claim 0 and recover an incomplete video respo
   });
   const lookup=method('static async getDownloadInfo(','static getIdFromReactElement(');
   const page=method('static loadPostFromId(','static getOwnerUsername(');
-  vm.runInContext(method('async function postResponse(','async function savePostItems(')+
+  vm.runInContext(method('function postShortcode(','function reelMediaId(')+
+    method('async function postResponse(','async function savePostItems(')+
     'class Je{'+method('static async fetchMediaItem(','static getIgId(')+'}'+
     'class Ge{'+page+'} const Ve=Ge;'+
     'class Xe{static getShortcodeFromId(){return "test";}'+lookup+'} globalThis.Xe=Xe;',context);
@@ -184,4 +185,26 @@ test('a reel failure replaces the old diagnostic in an already-open Options page
   assert.equal(diagnostic.version,version);
   assert.doesNotMatch(JSON.stringify(diagnostic),/fixture/);
   assert.doesNotMatch(ids.get('failure-time').textContent,/Earlier add-on version/);
+});
+
+test('rendered media recovery uses the matching post and rejects a nearby video or a partial carousel',()=>{
+  const source=name=>fs.readFileSync(path.join(__dirname,'../extension/js',name),'utf8');
+  const url='https://scontent.cdninstagram.com/video.mp4';
+  const img='https://scontent.cdninstagram.com/poster.jpg';
+  const context=vm.createContext({URL,window:{addEventListener(){}}});
+  vm.runInContext(source('story-page.js').replace('__lwlStoryPage.start();',''),context);
+  vm.runInContext(source('post-page.js'),context);
+  const post={pk:'123',id:'opaque',code:'B7',user:{username:'example'},media_type:2,
+    image_versions2:{candidates:[{url:img}]}};
+  const video={currentSrc:url};
+  const root={__reactProps$fixture:{post,nearby:{pk:'456',user:{username:'another'},video_url:url}},
+    querySelectorAll:selector=>selector==='video'?[video]:[]};
+  const request={id:'123',shortcode:'B7'};
+  const result=context.__lwlPostPage.read(root,request);
+  assert.equal(result.video_versions[0].url,url);
+  assert.equal(result.user.username,'example');
+  assert.equal(context.__lwlPostPage.read(root,{id:'999',shortcode:'P7'}),undefined);
+  assert.equal(context.__lwlPostPage.read(root,{...request,carouselExpected:true}),undefined);
+  video.currentSrc='blob:https://www.instagram.com/fixture';
+  assert.equal(context.__lwlPostPage.read(root,request).buffered,true);
 });
